@@ -63,7 +63,7 @@ speech ─▶ STT ─▶ guard_input ─▶ retrieve ─▶ agent ─▶ guard_o
 3. The MCP server answers 401 without a valid token, and tells Postgres who is asking.
 4. Postgres row-level security returns only the permitted rows. Employees see themselves, managers also see their direct reports, and HR (the `hr_access` table) sees everyone. Employees also see their manager's name, and nothing else about them.
 
-"Not allowed" and "does not exist" get the same reply. Every lookup is written to `access_log`, which the MCP server can write to but not read. `tests/test_permissions.py` checks all of this.
+"Not allowed" and "does not exist" get the same reply. Every lookup is written to `access_log`, which the MCP server can write to but not read. `tests/test_permissions.py` checks all of this, and `tests/test_hijacked_model.py` replaces the model with an attacker that calls every tool with any arguments.
 
 **Guardrails.** Text and voice both go through `Helpdesk.ask()` in `app/agent.py`, so they get the same checks:
 
