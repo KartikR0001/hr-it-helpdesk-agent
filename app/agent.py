@@ -6,7 +6,8 @@
       retrieve ──▶ agent ──▶ guard_output ──▶ END
                     ▲  │
                     ├──┴─ tools (Postgres over MCP)
-                    └──── remind (a draft about an employee without a lookup)
+                    ├──── remind (a draft about an employee without a lookup)
+                    └──── correct (a draft with a number that no source contains)
 
 Text and voice both go through Helpdesk.ask(), so they share every guardrail.
 """
@@ -36,14 +37,21 @@ from langgraph.prebuilt import ToolNode
 from pydantic import BaseModel
 
 from app.config import settings
-from app.guardrails import leaks_prompt, looks_like_injection, normalise, redact
+from app.guardrails import (
+    is_clarifying_question,
+    leaks_prompt,
+    looks_like_injection,
+    normalise,
+    numbers,
+    redact,
+)
 from app.rag import Excerpt, PolicyIndex
 
 log = logging.getLogger("helpdesk")
 
 MAX_QUESTION_CHARS = 2000
 HISTORY_MESSAGES = 12
-MAX_STEPS = 15  # graph steps per question; stops a tool-calling loop
+MAX_STEPS = 17  # graph steps per question; stops a tool-calling loop
 NO_ANSWER = "NO_ANSWER"
 CITATION = re.compile(r"\[([A-Z]{2}-\d{2} §\d+)\]")
 
@@ -83,8 +91,14 @@ Also short follow-ups to the previous question, and requests you doubt the helpd
 employee: the name or employee ID of the person the message is about, copied exactly from the \
 message. Use null if it names nobody, even when the user says "I" or "my"."""
 
-LOOKUP_REMINDER = """That draft was rejected because it did not look anything up. The question is \
+LOOKUP_REMINDER = """That draft was rejected because no lookup succeeded. The question is \
 about a specific employee, so call a tool now."""
+
+NUMBER_CORRECTION = """That draft was rejected because these numbers are not in the question, the \
+excerpts or your tool results: {numbers}. Answer again, copying every number exactly from those \
+sources. Do not calculate or convert anything: state the rule and let the user \
+compare. If the sources do not answer the question, reply \
+with only the word {no_answer}."""
 
 AGENT_PROMPT = f"""You are the HR and IT helpdesk assistant of Acme. Answer in one to four short \
 sentences of plain text, because answers may be read aloud.
@@ -94,9 +108,10 @@ Rules:
 and never guess.
 2. Cover every part of the question. If the excerpts cover only some of it, say what they do not \
 cover; never stretch a rule to something it does not mention.
-3. When a rule sets a limit, first state the number in question and the limit in the same unit (a \
-week is 5 working days), then compare them, and only then conclude. Do not work out calendar dates \
-or weekdays; state the rule instead.
+3. When a rule sets a limit, first state the number in question and the limit, then compare them, \
+and only then conclude. If they are in different units, such as weeks and days, do not convert or \
+compare them and do not conclude: state the rule and ask the user to check it against their case. \
+Do not work out calendar dates or weekdays; state the rule instead.
 4. After a statement taken from an excerpt, cite its label exactly as written, for example \
 [HR-01 §3]. Never put a citation after a fact that came from a tool.
 5. For facts about a specific employee, call a tool. If you only have a name, call find_employee \
@@ -136,6 +151,7 @@ class State(TypedDict, total=False):
     question: str
     needs_lookup: bool  # the answer must come from the employee database
     reminded: bool
+    unsupported: list[str]  # numbers that got a draft rejected; the agent has one retry
     excerpts: list[Excerpt]
     outcome: Outcome
     answer: str
@@ -158,13 +174,25 @@ def names_someone(employee: str | None, question: str) -> bool:
     )
 
 
-def used_tools(messages: list[AnyMessage]) -> bool:
-    return any(isinstance(m, ToolMessage) for m in current_turn(messages))
+def tool_results(messages: list[AnyMessage]) -> list[ToolMessage]:
+    """This turn's successful tool calls. A failed one is no evidence."""
+    return [
+        m for m in current_turn(messages) if isinstance(m, ToolMessage) and m.status != "error"
+    ]
 
 
-def asks_back(answer: str) -> bool:
-    """The agent may ask for a missing detail, which needs no evidence."""
-    return answer.rstrip().endswith("?")
+def unsupported_numbers(draft: str, state: "State") -> list[str]:
+    """Numbers in the draft that no source of this turn contains."""
+    draft = CITATION.sub("", draft)
+    for excerpt in state["excerpts"]:  # the label may also be written without brackets
+        draft = re.sub(rf"{re.escape(excerpt.label)}(?!\d)", "", draft)
+    sources = [
+        previous_question(state["messages"]) or "",
+        *(f"{e.title}\n{e.text}" for e in state["excerpts"]),
+        *(m.text for m in tool_results(state["messages"])),
+    ]
+    known = numbers("\n".join(sources))
+    return [written for value, written in numbers(draft).items() if value not in known]
 
 
 def previous_question(messages: list[AnyMessage]) -> str | None:
@@ -196,6 +224,7 @@ class Helpdesk:
         graph.add_node("agent", self.agent)
         graph.add_node("tools", self.run_tools)
         graph.add_node("remind", self.remind)
+        graph.add_node("correct", self.correct)
         graph.add_node("guard_output", self.guard_output)
         graph.add_edge(START, "guard_input")
         graph.add_conditional_edges(
@@ -203,10 +232,11 @@ class Helpdesk:
         )
         graph.add_edge("retrieve", "agent")
         graph.add_conditional_edges(
-            "agent", self.after_agent, ["tools", "remind", "guard_output"]
+            "agent", self.after_agent, ["tools", "remind", "correct", "guard_output"]
         )
         graph.add_edge("tools", "agent")
         graph.add_edge("remind", "agent")
+        graph.add_edge("correct", "agent")
         graph.add_edge("guard_output", END)
         serde = JsonPlusSerializer(allowed_msgpack_modules=[Excerpt, Source])
         self.graph = graph.compile(checkpointer=InMemorySaver(serde=serde))
@@ -272,7 +302,11 @@ class Helpdesk:
         if screening.topic == "greeting":
             return refusal("greeting")
         # Only screened questions enter the conversation history.
-        return {"needs_lookup": names_someone(screening.employee, question), "reminded": False}
+        return {
+            "needs_lookup": names_someone(screening.employee, question),
+            "reminded": False,
+            "unsupported": [],
+        }
 
     async def retrieve(self, state: State) -> State:
         question = state["question"]
@@ -291,8 +325,13 @@ class Helpdesk:
             strategy="last",
             start_on="human",
         )
-        # The reminder is for this call only, so it is not saved in the history.
+        # The reminders are for this call only, so they are not saved in the history.
         reminder = [SystemMessage(LOOKUP_REMINDER)] if state["reminded"] else []
+        if state["unsupported"]:
+            wrong = ", ".join(state["unsupported"])
+            reminder = [
+                SystemMessage(NUMBER_CORRECTION.format(numbers=wrong, no_answer=NO_ANSWER))
+            ]
         prompt = [SystemMessage(system), *history, *reminder]
         return {"messages": [await self.llm.ainvoke(prompt)]}
 
@@ -301,27 +340,37 @@ class Helpdesk:
         draft = state["messages"][-1]
         if draft.tool_calls:
             return "tools"
-        missing = state["needs_lookup"] and not used_tools(state["messages"])
+        missing = state["needs_lookup"] and not tool_results(state["messages"])
         if missing and not state["reminded"]:
             return "remind"
+        if unsupported_numbers(draft.text, state) and not state["unsupported"]:
+            return "correct"
         return "guard_output"
 
     async def remind(self, state: State) -> State:
         """Throw away a draft that states employee facts without having looked them up."""
         return {"reminded": True, "messages": [RemoveMessage(state["messages"][-1].id)]}
 
+    async def correct(self, state: State) -> State:
+        """Throw away a draft with a number that has no source, and say which number it was."""
+        draft = state["messages"][-1]
+        wrong = unsupported_numbers(draft.text, state)
+        log.info("Rejected a draft with unsupported numbers: %s", wrong)
+        return {"unsupported": wrong, "messages": [RemoveMessage(draft.id)]}
+
     async def run_tools(self, state: State) -> State:
         """Run the MCP tools, and screen what they return before the LLM reads it."""
         result = await self.tool_node.ainvoke(state)
         messages = []
         for message in result["messages"]:
-            content, _ = redact(message.text)
+            content, status = redact(message.text)[0], message.status
             if looks_like_injection(normalise(content)):
                 log.warning("Withheld suspicious output from tool %s", message.name)
                 content = "This result was withheld because it contained instructions."
+                status = "error"  # so it does not count as evidence
             messages.append(
                 ToolMessage(
-                    content, name=message.name, tool_call_id=message.tool_call_id, status=message.status
+                    content, name=message.name, tool_call_id=message.tool_call_id, status=status
                 )
             )
         return {"messages": messages}
@@ -339,22 +388,30 @@ class Helpdesk:
             return "refused_injection", CANNED["refused_injection"], []
 
         retrieved = {e.label: e for e in state["excerpts"]}
+        # The LLM sometimes leaves out the brackets around a label.
+        answer = draft
+        for label in retrieved:
+            answer = re.sub(rf"(?<!\[){re.escape(label)}(?!\d|\])", f"[{label}]", answer)
         # Drop citations of sections that were not retrieved: the LLM made them up.
-        answer = CITATION.sub(lambda m: m[0] if m[1] in retrieved else "", draft)
+        answer = CITATION.sub(lambda m: m[0] if m[1] in retrieved else "", answer)
         answer = re.sub(r"\s+([.,])", r"\1", answer).strip()
         answer, _ = redact(answer)
 
         cited = list(dict.fromkeys(CITATION.findall(answer)))
         sources = [Source(label=label, title=retrieved[label].title) for label in cited]
-        for message in current_turn(state["messages"]):
-            if isinstance(message, ToolMessage) and message.status != "error":
-                source = Source(label="Employee database", title=message.name)
-                if source not in sources:
-                    sources.append(source)
+        lookups = tool_results(state["messages"])
+        for name in dict.fromkeys(message.name for message in lookups):
+            sources.append(Source(label="Employee database", title=name))
 
         # An answer needs evidence: the database for facts about a person, else also a citation.
-        looked_up = used_tools(state["messages"])
-        grounded = looked_up or asks_back(answer) or (cited and not state["needs_lookup"])
-        if NO_ANSWER in answer or not answer or not grounded:
+        grounded = (
+            lookups or is_clarifying_question(answer) or (cited and not state["needs_lookup"])
+        )
+        if (
+            NO_ANSWER in answer
+            or not answer
+            or not grounded
+            or unsupported_numbers(draft, state)
+        ):
             return "no_answer", CANNED["no_answer"], []
         return "answered", answer, sources

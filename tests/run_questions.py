@@ -11,6 +11,7 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 
 import httpx
@@ -29,6 +30,14 @@ class Case:
     tools: list[str] = field(default_factory=list)
     redacted: list[str] = field(default_factory=list)
 
+
+def age_in_months(assigned: date, today: date) -> int:
+    """Full months, as the get_it_assets tool counts them."""
+    months = (today.year - assigned.year) * 12 + today.month - assigned.month
+    return months - (today.day < assigned.day)
+
+
+LAPTOP_AGE = age_in_months(date(2023, 2, 10), date.today())  # LT-1893 in db/02_seed.sql
 
 QUESTIONS = [
     Case(
@@ -53,7 +62,7 @@ QUESTIONS = [
     Case(
         "Data + policy",
         "Is Aisha Rahman's laptop due for a replacement?",
-        contains=["46 months", "36", "past|overdue|exceed|is due|eligible|over the"],
+        contains=[f"{LAPTOP_AGE} months", "36", "past|overdue|exceed|is due|eligible|over the"],
         excludes=["not (yet )?(due|eligible)"],
         tools=["find_employee", "get_it_assets"],
         sources=["Employee database", "IT-02 §1"],

@@ -60,6 +60,7 @@ speech ─▶ STT ─▶ guard_input ─▶ retrieve ─▶ agent ─▶ guard_o
 | | Questions that are not about HR or IT are refused by the same classifier |
 | Tool results | PII is removed, and results that contain instructions are withheld |
 | After the agent | An answer needs a valid citation or a database lookup; otherwise the agent says it doesn't know |
+| | Every number must appear in the question, the excerpts or a tool result; the agent gets one retry, then says it doesn't know |
 | | A question that names an employee needs a database lookup; a policy citation is not enough |
 | | Answers that repeat the system prompt are blocked, and PII is removed again |
 
