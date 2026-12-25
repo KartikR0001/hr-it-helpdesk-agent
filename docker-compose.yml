@@ -1,0 +1,84 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: helpdesk
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?copy .env.example to .env first}
+      HELPDESK_DB_PASSWORD: ${HELPDESK_DB_PASSWORD:?copy .env.example to .env first}
+    volumes:
+      - ./db:/docker-entrypoint-initdb.d:ro # runs only when the volume below is empty
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      # Over TCP, because the temporary server that runs the init scripts has no TCP port.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "helpdesk"]
+      interval: 3s
+      retries: 20
+    restart: unless-stopped
+
+  mcp:
+    build: .
+    command: python mcp_server/server.py
+    environment:
+      DATABASE_URL: postgresql://helpdesk:${HELPDESK_DB_PASSWORD}@postgres:5432/helpdesk
+      MCP_HOST: 0.0.0.0
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8001), 2)"]
+      interval: 3s
+      retries: 20
+    restart: unless-stopped
+
+  app:
+    build: .
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000
+    environment:
+      MCP_URL: http://mcp:8001/mcp
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      LLM_MODEL: ${LLM_MODEL:-qwen3:8b}
+      LLM_THINKING: ${LLM_THINKING:-false}
+      WHISPER_MODEL: ${WHISPER_MODEL:-small.en}
+    ports:
+      - "127.0.0.1:8000:8000" # this machine only: the app has no login
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - app-data:/srv/.data
+      - model-cache:/home/helpdesk/.cache
+    depends_on:
+      mcp:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as r; r.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 10s
+      start_period: 15m # the first start downloads the speech and embedding models
+    restart: unless-stopped
+
+  # Optional: docker compose --profile ollama up (slow on a Mac, where containers have no GPU)
+  ollama:
+    image: ollama/ollama
+    profiles: [ollama]
+    volumes:
+      - ollama-models:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 5s
+      retries: 20
+    restart: unless-stopped
+
+  ollama-pull:
+    image: ollama/ollama
+    profiles: [ollama]
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+    entrypoint: ["ollama", "pull", "${LLM_MODEL:-qwen3:8b}"]
+    depends_on:
+      ollama:
+        condition: service_healthy
+
+volumes:
+  postgres-data:
+  app-data:
+  model-cache:
+  ollama-models:
