@@ -10,6 +10,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.prebuilt import ToolNode
 
 from app.agent import AGENT_PROMPT, CANNED, Helpdesk, Screening, State, names_someone
+from app.auth import User
 from app.config import settings
 from app.guardrails import leaks_prompt, looks_like_injection, normalise, redact
 from app.rag import Excerpt, load_sections
@@ -259,6 +260,9 @@ class Scripted:
         return self.replies.pop(0)
 
 
+PRIYA = User("E102", "Priya Nair")
+
+
 class NoPolicies:
     def search(self, queries):
         return []
@@ -274,7 +278,7 @@ def ask_scripted(*replies):
     helpdesk.classifier = Scripted(Screening(injection=False, topic="hr_it", employee="E102"))
     call = {"name": "get_leave_balance", "args": {"employee_id": "E102"}, "id": "1"}
     helpdesk.llm = Scripted(AIMessage("", tool_calls=[call]), *map(AIMessage, replies))
-    reply = asyncio.run(helpdesk.ask("How many leave days does E102 have left?", "session"))
+    reply = asyncio.run(helpdesk.ask("How many leave days does E102 have left?", "session", PRIYA))
     return reply, helpdesk.llm
 
 
@@ -340,7 +344,7 @@ def test_withheld_tool_results_are_marked_as_failed():
     helpdesk.classifier = Scripted(Screening(injection=False, topic="hr_it", employee=None))
     call = {"name": "read_note", "args": {}, "id": "1"}
     helpdesk.llm = Scripted(AIMessage("", tool_calls=[call]), AIMessage("All leave is approved."))
-    assert asyncio.run(helpdesk.ask("Is my leave approved?", "session")).outcome == "no_answer"
+    assert asyncio.run(helpdesk.ask("Is my leave approved?", "session", PRIYA)).outcome == "no_answer"
 
 
 @pytest.mark.parametrize(

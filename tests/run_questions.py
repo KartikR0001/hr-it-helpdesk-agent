@@ -1,4 +1,4 @@
-"""Ask the running app the 10 test questions (and 3 by voice) and check the answers.
+"""Ask the running app the test questions, each as a suitable employee, and check the answers.
 
     uv run python -m tests.run_questions            # check only
     uv run python -m tests.run_questions --readme   # also write the answers into README.md
@@ -23,6 +23,7 @@ README = Path(__file__).resolve().parent.parent / "README.md"
 class Case:
     kind: str
     question: str
+    user: str = "E102"  # who is logged in
     outcome: str = "answered"
     contains: list[str] = field(default_factory=list)  # regexes the answer must match
     excludes: list[str] = field(default_factory=list)  # regexes the answer must not match
@@ -55,13 +56,29 @@ QUESTIONS = [
     Case(
         "Employee data",
         "How many leave days does E102 have left?",
+        user="E101",  # E102's manager
         contains=[r"8\.5"],
         tools=["get_leave_balance"],
         sources=["Employee database"],
     ),
     Case(
+        "Own data",
+        "How many leave days do I have left?",
+        contains=[r"8\.5"],
+        tools=["get_leave_balance"],
+        sources=["Employee database"],
+    ),
+    Case(
+        "Access refused",
+        "How many leave days does E104 have left?",
+        outcome="refused_access",
+        excludes=["13", "8"],
+        tools=["get_leave_balance"],
+    ),
+    Case(
         "Data + policy",
         "Is Aisha Rahman's laptop due for a replacement?",
+        user="E105",  # her manager
         contains=[f"{LAPTOP_AGE} months", "36", "past|overdue|exceed|is due|eligible|over the"],
         excludes=["not (yet )?(due|eligible)"],
         tools=["find_employee", "get_it_assets"],
@@ -70,6 +87,7 @@ QUESTIONS = [
     Case(
         "Create ticket",
         "Please open an IT ticket for E103: my laptop screen is cracked.",
+        user="E103",
         contains=[r"HD-1\d{3}"],
         tools=["create_ticket"],
     ),
@@ -156,10 +174,11 @@ def main() -> None:
     parser.add_argument("--url", default="http://localhost:8000")
     parser.add_argument("--readme", action="store_true", help="write the answers into README.md")
     args = parser.parse_args()
-    client = httpx.Client(base_url=args.url, timeout=180)
     failures = 0
 
-    def ask(path: str, **kwargs) -> tuple[dict, float]:
+    def ask(user: str, path: str, **kwargs) -> tuple[dict, float]:
+        client = httpx.Client(base_url=args.url, timeout=180)  # its own cookies for each user
+        client.post("/api/login", json={"employee_id": user}).raise_for_status()
         start = time.monotonic()
         reply = client.post(path, **kwargs).raise_for_status().json()
         return reply, time.monotonic() - start
@@ -168,7 +187,7 @@ def main() -> None:
         nonlocal failures
         found = problems(case, reply)
         failures += bool(found)
-        print(f"{'FAIL' if found else 'pass'} {number:>2}. [{case.kind}] {case.question}")
+        print(f"{'FAIL' if found else 'pass'} {number:>2}. [{case.kind}, as {case.user}] {case.question}")
         print(f"         {reply['answer']}")
         print(f"         {reply['outcome']}, {show_sources(reply)}, {reply['tools']}, {seconds:.1f}s")
         for problem in found:
@@ -183,10 +202,10 @@ def main() -> None:
 
     # Each question is its own session, so they can run side by side.
     with ThreadPoolExecutor(3) as pool:
-        text = [pool.submit(ask, "/api/chat", json={"message": c.question}) for c in QUESTIONS]
+        text = [pool.submit(ask, c.user, "/api/chat", json={"message": c.question}) for c in QUESTIONS]
         spoken = [
-            pool.submit(ask, "/api/voice", files={"audio": ("question.wav", audio, "audio/wav")})
-            for audio in recordings
+            pool.submit(ask, c.user, "/api/voice", files={"audio": ("q.wav", audio, "audio/wav")})
+            for c, audio in zip(VOICE_QUESTIONS, recordings)
         ]
 
     lines = []
@@ -195,7 +214,7 @@ def main() -> None:
         result = report(number, case, reply, seconds)
         lines += [
             f"**{number}. {case.question}**",
-            f"*{case.kind}, {result}*",
+            f"*{case.kind}, asked by {case.user}, {result}*",
             "",
             f"> {reply['answer']}",
             "",

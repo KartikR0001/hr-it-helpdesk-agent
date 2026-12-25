@@ -16,28 +16,39 @@
   .user { align-self: flex-end; border: 1px solid var(--line); background: none; }
   .meta { margin-top: .4rem; font-size: .85rem; color: var(--muted); }
   form { display: flex; gap: .5rem; padding: 1rem 0; border-top: 1px solid var(--line); }
-  input, button { font: inherit; padding: .6rem .9rem; border-radius: .5rem; border: 1px solid var(--line); }
-  input { flex: 1; min-width: 0; background: none; color: inherit; }
+  input, select, button { font: inherit; padding: .6rem .9rem; border-radius: .5rem; border: 1px solid var(--line); }
+  input, select { flex: 1; min-width: 0; background: none; color: inherit; }
   button { cursor: pointer; background: var(--soft); color: inherit; }
   button[type=submit] { background: var(--accent); border-color: var(--accent); color: light-dark(#fff, #10231c); }
   button:disabled { opacity: .5; cursor: default; }
   #mic[aria-pressed=true] { background: #c0362c; border-color: #c0362c; color: #fff; }
+  [hidden] { display: none !important; }
+  header { display: flex; gap: .75rem; align-items: center; }
+  h1 { flex: 1; }
+  header button { padding: .3rem .7rem; }
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 </style>
 </head>
 <body>
-<h1>HR/IT helpdesk</h1>
+<header>
+  <h1>HR/IT helpdesk</h1>
+  <span id="who" class="meta"></span>
+  <button type="button" id="logout" hidden>Log out</button>
+</header>
 <div id="log" role="log" aria-live="polite">
-  <div class="msg">Ask about leave, payroll, accounts or equipment. Type a question, or press Speak.</div>
 </div>
-<form id="form">
-  <input id="text" aria-label="Your question" placeholder="How many leave days does E102 have left?" maxlength="2000" autocomplete="off">
+<form id="login" hidden>
+  <select id="employee" aria-label="Employee"></select>
+  <button type="submit">Log in</button>
+</form>
+<form id="form" hidden>
+  <input id="text" aria-label="Your question" placeholder="How many leave days do I have left?" maxlength="2000" autocomplete="off">
   <button type="button" id="mic" aria-pressed="false">Speak</button>
   <button type="submit">Send</button>
 </form>
 <script>
 const $ = id => document.getElementById(id);
-const sessionId = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join("");
+let sessionId = "";
 let recorder = null;
 let player = null;
 
@@ -62,12 +73,29 @@ function setBusy(busy) {
   for (const button of document.querySelectorAll("button")) button.disabled = busy;
 }
 
+// Show the chat for a logged-in user, or the demo login. Always starts a new conversation.
+async function refresh() {
+  const { user, demo_employees } = await (await fetch("/api/session")).json();
+  sessionId = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join("");
+  player?.pause();
+  $("log").replaceChildren();
+  $("who").textContent = user ? `${user.name} (${user.employee_id})` : "";
+  $("logout").hidden = $("form").hidden = !user;
+  const people = Object.entries(demo_employees);
+  $("login").hidden = Boolean(user) || !people.length;
+  $("employee").replaceChildren(...people.map(([id, name]) => new Option(`${name} (${id})`, id)));
+  if (user) add("Ask about leave, payroll, accounts or equipment. Type a question, or press Speak.");
+  else if (people.length) add("Demo login: pick an employee. There is no password, so real use needs company single sign-on.");
+  else add("Login is not set up. The demo login works only with DEMO_LOGIN=true; real use needs company single sign-on.");
+}
+
 async function send(url, options, userBox) {
   setBusy(true);
   const box = add("Thinking…");
   try {
     const response = await fetch(url, { method: "POST", ...options });
     const reply = await response.json();
+    if (response.status === 401) return await refresh();  // the session has expired
     if (!response.ok) throw new Error(typeof reply.detail === "string" ? reply.detail : "That request was not accepted.");
     userBox.textContent = reply.question;  // show the question as the agent saw it
     if (reply.redacted.length) addMeta(userBox, `Removed for privacy: ${reply.redacted.join(", ")}`);
@@ -83,6 +111,21 @@ async function send(url, options, userBox) {
     setBusy(false);
   }
 }
+
+$("login").addEventListener("submit", async event => {
+  event.preventDefault();
+  await fetch("/api/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ employee_id: $("employee").value }),
+  });
+  await refresh();
+});
+
+$("logout").addEventListener("click", async () => {
+  await fetch("/api/logout", { method: "POST" });
+  await refresh();
+});
 
 $("form").addEventListener("submit", async event => {
   event.preventDefault();
@@ -122,6 +165,8 @@ $("mic").addEventListener("click", async () => {
   $("mic").setAttribute("aria-pressed", "true");
   $("mic").textContent = "Stop";
 });
+
+refresh();
 </script>
 </body>
 </html>

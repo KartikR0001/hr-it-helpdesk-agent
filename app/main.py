@@ -8,29 +8,53 @@ from typing import Annotated
 from uuid import uuid4
 
 from av.error import FFmpegError
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Cookie, Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
+from app import auth
 from app.agent import Helpdesk, Reply
+from app.auth import User
+from app.config import settings
 from app.voice import Voice, speakable
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 
 MAX_AUDIO_BYTES = 10 * 1024 * 1024
 INDEX_HTML = Path(__file__).parent / "static" / "index.html"
+SESSION_COOKIE = "helpdesk_session"
 SessionId = Annotated[str, Field(min_length=1, max_length=64)]
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    auth.secret()  # refuse to start without a signing secret
+    if settings.demo_login:
+        logging.warning("DEMO_LOGIN is on: anyone can log in as any employee. Use company SSO for real data.")
     app.state.helpdesk = await Helpdesk.create()
     app.state.voice = await run_in_threadpool(Voice)
     yield
 
 
 app = FastAPI(title="HR/IT helpdesk agent", lifespan=lifespan)
+
+
+SessionCookie = Annotated[str | None, Cookie(alias=SESSION_COOKIE)]
+
+
+def current_user(token: SessionCookie = None) -> User:
+    user = auth.read_session(token)
+    if not user:
+        raise HTTPException(401, "Please log in.")
+    return user
+
+
+CurrentUser = Annotated[User, Depends(current_user)]
+
+
+class LoginRequest(BaseModel):
+    employee_id: str
 
 
 class ChatRequest(BaseModel):
@@ -56,15 +80,47 @@ def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
+@app.get("/api/session")
+def session(token: SessionCookie = None) -> dict:
+    """What the page needs to show either the chat or the demo login."""
+    return {
+        "user": auth.read_session(token),
+        "demo_employees": auth.DEMO_EMPLOYEES if settings.demo_login else {},
+    }
+
+
+@app.post("/api/login")
+def login(credentials: LoginRequest, request: Request, response: Response) -> User:
+    user = auth.demo_login(credentials.employee_id)
+    if not user:
+        raise HTTPException(403, "Login failed.")
+    response.set_cookie(
+        SESSION_COOKIE,
+        auth.session_token(user),
+        max_age=auth.SESSION_SECONDS,
+        httponly=True,  # page scripts cannot read it
+        samesite="strict",  # other sites cannot use it
+        secure=request.url.scheme == "https",
+    )
+    return user
+
+
+@app.post("/api/logout")
+def logout(response: Response) -> None:
+    response.delete_cookie(SESSION_COOKIE)
+
+
 @app.post("/api/chat")
-async def chat(request: ChatRequest) -> ChatResponse:
-    reply = await app.state.helpdesk.ask(request.message, request.session_id)
+async def chat(request: ChatRequest, user: CurrentUser) -> ChatResponse:
+    reply = await app.state.helpdesk.ask(request.message, request.session_id, user)
     return ChatResponse(**reply.model_dump(), session_id=request.session_id)
 
 
 @app.post("/api/voice")
 async def voice(
-    audio: Annotated[UploadFile, File()], session_id: Annotated[SessionId | None, Form()] = None
+    user: CurrentUser,
+    audio: Annotated[UploadFile, File()],
+    session_id: Annotated[SessionId | None, Form()] = None,
 ) -> VoiceResponse:
     data = await audio.read(MAX_AUDIO_BYTES + 1)
     if len(data) > MAX_AUDIO_BYTES:
@@ -78,7 +134,7 @@ async def voice(
         raise HTTPException(422, "I didn't hear anything. Please try again.")
 
     # Same call as /api/chat, so speech passes through the same guardrails.
-    reply = await app.state.helpdesk.ask(transcript, session_id)
+    reply = await app.state.helpdesk.ask(transcript, session_id, user)
     speech = await run_in_threadpool(app.state.voice.speak, speakable(reply))
     return VoiceResponse(
         **reply.model_dump(),

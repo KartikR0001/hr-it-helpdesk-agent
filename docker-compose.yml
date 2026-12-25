@@ -21,6 +21,7 @@ services:
     environment:
       DATABASE_URL: postgresql://helpdesk:${HELPDESK_DB_PASSWORD}@postgres:5432/helpdesk
       MCP_HOST: 0.0.0.0
+      TOKEN_SECRET: ${TOKEN_SECRET:?see .env.example}
     depends_on:
       postgres:
         condition: service_healthy
@@ -35,12 +36,14 @@ services:
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000
     environment:
       MCP_URL: http://mcp:8001/mcp
+      TOKEN_SECRET: ${TOKEN_SECRET:?see .env.example}
+      DEMO_LOGIN: ${DEMO_LOGIN:-false}
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
       LLM_MODEL: ${LLM_MODEL:-qwen3:8b}
       LLM_THINKING: ${LLM_THINKING:-false}
       WHISPER_MODEL: ${WHISPER_MODEL:-small.en}
     ports:
-      - "127.0.0.1:8000:8000" # this machine only: the app has no login
+      - "127.0.0.1:8000:8000" # this machine only: the demo login has no password
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:

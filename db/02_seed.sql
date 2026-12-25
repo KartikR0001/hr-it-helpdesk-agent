@@ -9,6 +9,8 @@ INSERT INTO employees VALUES
 ('E106', 'Lucia Romano',  'People',      'HR Business Partner',  'Austin', NULL,   '2019-04-29', 105000, '000-10-0106', '7 Example St, Austin'),
 ('E107', 'Ben Carter',    'IT',          'IT Support Specialist','Austin', NULL,   '2023-02-06', 82000,  '000-10-0107', '8 Example St, Austin');
 
+INSERT INTO hr_access VALUES ('E106');
+
 INSERT INTO leave_balances
 SELECT v.id, extract(year FROM now())::int, v.kind, v.entitled, v.used
 FROM (VALUES

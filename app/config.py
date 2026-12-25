@@ -1,5 +1,6 @@
 from pathlib import Path
 
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -9,6 +10,8 @@ class Settings(BaseSettings):
     ollama_base_url: str = "http://localhost:11434"
     llm_model: str = "qwen3:8b"
     llm_thinking: bool = False
+    token_secret: SecretStr = SecretStr("")  # signs sessions and MCP calls; checked at startup
+    demo_login: bool = False  # lets anyone log in as any employee, for demos only
     mcp_url: str = "http://localhost:8001/mcp"
     whisper_model: str = "small.en"
     policies_dir: Path = ROOT / "policies"

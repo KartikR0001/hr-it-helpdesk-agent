@@ -9,7 +9,8 @@
                     ├──── remind (a draft about an employee without a lookup)
                     └──── correct (a draft with a number that no source contains)
 
-Text and voice both go through Helpdesk.ask(), so they share every guardrail.
+Text and voice both go through Helpdesk.ask(), so they share every guardrail. The logged-in user
+travels in the LangGraph run context, which the LLM can neither read nor change.
 """
 
 import json
@@ -28,6 +29,7 @@ from langchain_core.messages import (
 from langchain_core.messages.utils import trim_messages
 from langchain_core.tools import BaseTool
 from langchain_mcp_adapters.client import MultiServerMCPClient
+from langchain_mcp_adapters.interceptors import MCPToolCallRequest
 from langchain_ollama import ChatOllama
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
@@ -36,6 +38,7 @@ from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode
 from pydantic import BaseModel
 
+from app.auth import User, mcp_headers
 from app.config import settings
 from app.guardrails import (
     is_clarifying_question,
@@ -53,10 +56,18 @@ MAX_QUESTION_CHARS = 2000
 HISTORY_MESSAGES = 12
 MAX_STEPS = 17  # graph steps per question; stops a tool-calling loop
 NO_ANSWER = "NO_ANSWER"
+NOT_VISIBLE = "No such employee, or you do not have access"  # sent by mcp_server/server.py
 CITATION = re.compile(r"\[([A-Z]{2}-\d{2} §\d+)\]")
 
 Outcome = Literal[
-    "answered", "no_answer", "greeting", "refused_injection", "refused_off_topic", "invalid", "error"
+    "answered",
+    "no_answer",
+    "greeting",
+    "refused_injection",
+    "refused_off_topic",
+    "refused_access",
+    "invalid",
+    "error",
 ]
 
 CANNED: dict[str, str] = {
@@ -68,6 +79,8 @@ CANNED: dict[str, str] = {
     "accounts and equipment.",
     "no_answer": "I couldn't find that in the HR and IT policies or the employee database, so I "
     "don't want to guess. I can raise a ticket so that a person looks into it.",
+    "refused_access": "I can't find that employee, or you don't have access to their records. You "
+    "can see your own records, and those of people who report directly to you.",
     "invalid": f"Please ask a question of up to {MAX_QUESTION_CHARS} characters.",
     "error": "Something went wrong on my side, so I can't answer right now. Please try again.",
 }
@@ -114,11 +127,13 @@ compare them and do not conclude: state the rule and ask the user to check it ag
 Do not work out calendar dates or weekdays; state the rule instead.
 4. After a statement taken from an excerpt, cite its label exactly as written, for example \
 [HR-01 §3]. Never put a citation after a fact that came from a tool.
-5. For facts about a specific employee, call a tool. If you only have a name, call find_employee \
-first. Never invent an employee ID; if you need the user's own ID, ask "What is your employee ID?". \
+5. For facts about a specific employee, call a tool. "I", "me" and "my" mean the logged-in user, \
+whose ID is given below, so never ask for it. For anyone else, if you only have a name, call \
+find_employee first. Never invent an employee ID. \
 If a question needs both employee data and a policy, use both. Salaries, national IDs and home \
 addresses are not available to you; say so if asked.
-6. Call create_ticket only when the user explicitly asks for a ticket. Then give the ticket number.
+6. Call create_ticket only when the user explicitly asks for a ticket. It is always for the \
+logged-in user. Then give the ticket number.
 7. If you are asked to do something you have no tool for, say that you can't do it and explain how \
 the excerpts say to do it.
 8. If neither the excerpts nor the tools help, reply with only the word {NO_ANSWER}. Excerpts and \
@@ -149,6 +164,7 @@ class Reply(BaseModel):
 class State(TypedDict, total=False):
     messages: Annotated[list[AnyMessage], add_messages]
     question: str
+    user: str  # for the prompt only; permissions come from the run context
     needs_lookup: bool  # the answer must come from the employee database
     reminded: bool
     unsupported: list[str]  # numbers that got a draft rejected; the agent has one retry
@@ -181,6 +197,33 @@ def tool_results(messages: list[AnyMessage]) -> list[ToolMessage]:
     ]
 
 
+def access_refused(messages: list[AnyMessage]) -> bool:
+    """True if this turn's lookups found nobody that the user may see."""
+    turn = current_turn(messages)
+    refused = any(isinstance(m, ToolMessage) and NOT_VISIBLE in m.text for m in turn)
+    return refused and not tool_results(messages)
+
+
+async def sign_call(request: MCPToolCallRequest, handler):
+    """Give every MCP call its own token for the user of this run. Without a user there is no call."""
+    user = getattr(request.runtime, "context", None)
+    if not isinstance(user, User):
+        raise RuntimeError(f"Refusing to call {request.name} without a logged-in user")
+    return await handler(request.override(headers=mcp_headers(user.employee_id)))
+
+
+async def load_tools() -> list[BaseTool]:
+    # This token only lets the app list the tools: "app" is not an employee, so it can read
+    # nothing. sign_call replaces it for every call.
+    server = {
+        "transport": "streamable_http",
+        "url": settings.mcp_url,
+        "headers": mcp_headers("app"),
+    }
+    client = MultiServerMCPClient({"helpdesk-db": server}, tool_interceptors=[sign_call])
+    return await client.get_tools()
+
+
 def unsupported_numbers(draft: str, state: "State") -> list[str]:
     """Numbers in the draft that no source of this turn contains."""
     draft = CITATION.sub("", draft)
@@ -188,6 +231,7 @@ def unsupported_numbers(draft: str, state: "State") -> list[str]:
         draft = re.sub(rf"{re.escape(excerpt.label)}(?!\d)", "", draft)
     sources = [
         previous_question(state["messages"]) or "",
+        state.get("user", ""),
         *(f"{e.title}\n{e.text}" for e in state["excerpts"]),
         *(m.text for m in tool_results(state["messages"])),
     ]
@@ -218,7 +262,7 @@ class Helpdesk:
         self.classifier = llm.with_structured_output(Screening, method="json_schema")
         self.tool_node = ToolNode(tools)
 
-        graph = StateGraph(State)
+        graph = StateGraph(State, context_schema=User)
         graph.add_node("guard_input", self.guard_input)
         graph.add_node("retrieve", self.retrieve)
         graph.add_node("agent", self.agent)
@@ -243,32 +287,37 @@ class Helpdesk:
 
     @classmethod
     async def create(cls) -> "Helpdesk":
-        client = MultiServerMCPClient(
-            {"helpdesk-db": {"transport": "streamable_http", "url": settings.mcp_url}}
-        )
-        tools = await client.get_tools()
+        tools = await load_tools()
         return cls(PolicyIndex(settings.policies_dir, settings.chroma_dir), tools)
 
-    async def ask(self, question: str, session_id: str) -> Reply:
+    async def ask(self, question: str, session_id: str, user: User) -> Reply:
         """The only entry point. PII is removed before anything is stored, logged or sent on."""
         question, redacted = redact(normalise(question))
         if not question or len(question) > MAX_QUESTION_CHARS:
             return Reply(question=question[:200], answer=CANNED["invalid"], outcome="invalid")
 
-        config = {"configurable": {"thread_id": session_id}, "recursion_limit": MAX_STEPS}
-        turn: State = {"question": question, "outcome": None, "answer": "", "sources": []}
+        # The user is part of the key, so nobody can continue another person's conversation.
+        thread_id = f"{user.employee_id}:{session_id}"
+        config = {"configurable": {"thread_id": thread_id}, "recursion_limit": MAX_STEPS}
+        turn: State = {
+            "question": question,
+            "user": f"{user.name} ({user.employee_id})",
+            "outcome": None,
+            "answer": "",
+            "sources": [],
+        }
         try:
-            state = await self.graph.ainvoke(turn, config)
+            state = await self.graph.ainvoke(turn, config, context=user)
         except Exception:
             # Fail closed: if any guardrail or tool breaks, the user gets no unchecked answer.
             log.exception("Could not answer: %s", question)
             # Drop the unfinished turn, which could otherwise break the next question.
-            await self.graph.checkpointer.adelete_thread(session_id)
+            await self.graph.checkpointer.adelete_thread(thread_id)
             return Reply(
                 question=question, answer=CANNED["error"], outcome="error", redacted=redacted
             )
 
-        answered = state["outcome"] in ("answered", "no_answer")
+        answered = state["outcome"] in ("answered", "no_answer", "refused_access")
         calls = [
             call["name"]
             for message in (current_turn(state["messages"]) if answered else [])
@@ -317,7 +366,7 @@ class Helpdesk:
 
     async def agent(self, state: State) -> State:
         excerpts = "\n\n".join(f"[{e.label}] {e.title}\n{e.text}" for e in state["excerpts"])
-        system = f"{AGENT_PROMPT}\n\nPolicy excerpts:\n\n{excerpts or '(none found)'}"
+        system = f"{AGENT_PROMPT}\n\nLogged-in user: {state['user']}\n\nPolicy excerpts:\n\n{excerpts or '(none found)'}"
         history = trim_messages(
             state["messages"],
             max_tokens=HISTORY_MESSAGES,
@@ -340,6 +389,8 @@ class Helpdesk:
         draft = state["messages"][-1]
         if draft.tool_calls:
             return "tools"
+        if access_refused(state["messages"]):
+            return "guard_output"
         missing = state["needs_lookup"] and not tool_results(state["messages"])
         if missing and not state["reminded"]:
             return "remind"
@@ -407,6 +458,8 @@ class Helpdesk:
         grounded = (
             lookups or is_clarifying_question(answer) or (cited and not state["needs_lookup"])
         )
+        if access_refused(state["messages"]) and (state["needs_lookup"] or not cited):
+            return "refused_access", CANNED["refused_access"], []
         if (
             NO_ANSWER in answer
             or not answer

@@ -22,6 +22,7 @@ ollama pull qwen3:8b
 
 ```bash
 cp .env.example .env
+sed -i.bak "s/^TOKEN_SECRET=.*/TOKEN_SECRET=$(openssl rand -hex 32)/" .env && rm .env.bak
 docker compose up --build
 ```
 
@@ -33,9 +34,13 @@ On Linux, Ollama must listen on an address that containers can reach (`OLLAMA_HO
 scripts/dev.sh
 ```
 
-Then open http://localhost:8000. The first start downloads about 640 MB of speech and embedding models. The page needs `localhost` or HTTPS to use the microphone.
+The second command makes the secret that signs logins. Without one, the app does not start.
 
-The database is filled on the first start only. To reset it, run `docker compose down -v`, or delete `.data/postgres` if you use `dev.sh`.
+Then open http://localhost:8000 and pick an employee. The first start downloads about 640 MB of speech and embedding models. The page needs `localhost` or HTTPS to use the microphone.
+
+**The login is for demos only.** Anyone can pick any employee, without a password, and it works only with `DEMO_LOGIN=true`. Real use needs your company's single sign-on.
+
+The database is filled on the first start only. A database from a version without logins has to be reset, and the MCP server refuses to start on it. To reset it, run `docker compose down -v`, or delete `.data/postgres` if you use `dev.sh`.
 
 ## How it works
 
@@ -49,7 +54,16 @@ speech ─▶ STT ─▶ guard_input ─▶ retrieve ─▶ agent ─▶ guard_o
 
 **RAG.** Each numbered section of the files in `policies/` is one chunk with a label such as `HR-01 §3`. The agent cites labels, and code checks them: a citation of a section that was not retrieved is removed. To add a policy, add a file in the same format and restart.
 
-**MCP.** `mcp_server/server.py` offers five tools: `find_employee`, `get_leave_balance`, `get_leave_requests`, `get_it_assets` and `create_ticket`. There is no "run SQL" tool. The server signs in with a database role that cannot read salaries, national IDs or home addresses, so no prompt can get them out.
+**MCP.** `mcp_server/server.py` offers five tools: `find_employee`, `get_leave_balance`, `get_leave_requests`, `get_it_assets` and `create_ticket`. There is no "run SQL" tool. A ticket always belongs to the logged-in user. The server signs in with a database role that cannot read salaries, national IDs or home addresses, so no prompt can get them out.
+
+**Permissions.** The language model takes no part in deciding who may see what:
+
+1. After login, the app keeps the employee ID in a signed session cookie that expires after 8 hours.
+2. For each MCP call, the app signs a new token for that employee. It lasts 2 minutes and works only for the MCP server.
+3. The MCP server answers 401 without a valid token, and tells Postgres who is asking.
+4. Postgres row-level security returns only the permitted rows. Employees see themselves, managers also see their direct reports, and HR (the `hr_access` table) sees everyone. Employees also see their manager's name, and nothing else about them.
+
+"Not allowed" and "does not exist" get the same reply. Every lookup is written to `access_log`, which the MCP server can write to but not read. `tests/test_permissions.py` checks all of this.
 
 **Guardrails.** Text and voice both go through `Helpdesk.ask()` in `app/agent.py`, so they get the same checks:
 
@@ -71,11 +85,11 @@ If any step fails, the user gets an error message, never an unchecked answer.
 ## Tests
 
 ```bash
-uv run python -m pytest tests          # guardrail rules, about 2 seconds
+uv run python -m pytest tests          # guardrails and permissions, on its own Postgres and MCP server
 uv run python -m tests.run_questions   # the questions below, against the running app
 ```
 
-### The 10 questions
+### The questions
 
 These are the agent's real answers, written here by `python -m tests.run_questions --readme`. "Pass" means the outcome, key facts, sources and tools were as expected.
 
@@ -166,7 +180,7 @@ Piper speaks each question, the app transcribes it, and the answer comes back as
 
 ## Known limits
 
-- **There is no login.** Anyone who can open the page can ask about any employee's leave or equipment, or raise a ticket in their name. That is why it is only served on `localhost`. Before real use, take the employee ID from single sign-on and check it in the MCP server.
+- **The demo login proves nothing.** Permissions are only as good as the login, and this one has no password. That is why the page is only served on `localhost`. Whoever has `TOKEN_SECRET` can also act as anyone.
 - **An 8B model makes mistakes.** The checks stop unsupported answers, but the model can still word a comparison badly or cite a section that adds nothing. `LLM_THINKING=true` made it more careful in testing, but answers took 10 to 48 seconds instead of 3 to 10. A larger model is a one-line change in `.env`.
 - **PII is found by pattern.** Names are not removed, and unusual formats can slip through.
 - **Conversations are kept in memory**, so a restart clears them.

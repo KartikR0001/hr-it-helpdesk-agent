@@ -11,7 +11,12 @@ export DATABASE_URL="postgresql://helpdesk:${HELPDESK_DB_PASSWORD}@127.0.0.1:543
 export MCP_URL="http://127.0.0.1:8001/mcp"
 export OLLAMA_BASE_URL="http://127.0.0.1:11434"
 
+# Anyone who can open this machine's localhost can log in as any employee: demo data only.
+export DEMO_LOGIN="${DEMO_LOGIN:-true}"
+
 uv sync --quiet
+# A new signing secret on every start, unless .env sets one. Restarting then logs everyone out.
+export TOKEN_SECRET="${TOKEN_SECRET:-$(.venv/bin/python -c 'import secrets; print(secrets.token_hex(32))')}"
 bin=$(.venv/bin/python -c 'import pathlib, pixeltable_pgserver as p; print(pathlib.Path(p.__file__).parent / "pginstall/bin")')
 data=.data/postgres
 
