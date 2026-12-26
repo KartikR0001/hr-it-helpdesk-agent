@@ -78,7 +78,7 @@ def index() -> FileResponse:
 
 @app.get("/health")
 def health() -> dict[str, str]:
-    return {"status": "ok"}
+    return {"status": "ok", "model": settings.llm_model}
 
 
 @app.get("/api/session")
