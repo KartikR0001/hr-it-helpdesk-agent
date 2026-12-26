@@ -27,6 +27,7 @@ class Backend:
     admin_url: str  # the Postgres superuser, to check what really is in the tables
     role_url: str  # the restricted role that the MCP server uses
     mcp_url: str
+    mcp_log: Path  # what the MCP server wrote to stderr
 
 
 def free_port() -> int:
@@ -69,19 +70,21 @@ def database(tmp_path_factory):
 
 
 @pytest.fixture(scope="session")
-def backend(database):
+def backend(database, tmp_path_factory):
     admin_url, role_url = database
     port = free_port()
     env = os.environ | {"DATABASE_URL": role_url, "MCP_PORT": str(port)}
-    server = subprocess.Popen([sys.executable, ROOT / "mcp_server/server.py"], env=env)
+    log = tmp_path_factory.mktemp("mcp") / "log"
+    with log.open("w") as stderr:
+        server = subprocess.Popen([sys.executable, ROOT / "mcp_server/server.py"], env=env, stderr=stderr)
     try:
         for _ in range(100):
-            assert server.poll() is None, "the MCP server did not start"
+            assert server.poll() is None, f"the MCP server did not start: {log.read_text()}"
             with socket.socket() as s:
                 if s.connect_ex(("127.0.0.1", port)) == 0:
                     break
             time.sleep(0.1)
-        yield Backend(admin_url, role_url, f"http://127.0.0.1:{port}/mcp")
+        yield Backend(admin_url, role_url, f"http://127.0.0.1:{port}/mcp", log)
     finally:
         server.terminate()
         server.wait()

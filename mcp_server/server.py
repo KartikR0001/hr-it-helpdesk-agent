@@ -7,6 +7,8 @@ Every request needs a signed token that names the employee it is for. Postgres r
 security decides which rows that employee may see, so no tool argument can widen access.
 """
 
+import asyncio
+import logging
 import os
 import re
 import sys
@@ -35,6 +37,15 @@ AUDIENCE = "helpdesk-mcp"
 # One message for "does not exist" and "not allowed", so the answer gives nothing away.
 # app/agent.py looks for this text.
 NOT_VISIBLE = "No such employee, or you do not have access to their records."
+# All that the model learns about a database problem. The details go to the log.
+UNAVAILABLE = "The employee database is not available right now. Please try again later."
+
+log = logging.getLogger("helpdesk.mcp")
+
+# Every call opens its own connection, so that no caller ID can stay behind on a shared one. More
+# calls than this wait their turn, because Postgres accepts only 100 connections by default.
+MAX_CALLS = 20
+slots = asyncio.Semaphore(MAX_CALLS)
 
 
 class Tokens:
@@ -83,9 +94,16 @@ def caller() -> str:
 @asynccontextmanager
 async def transaction() -> AsyncIterator[psycopg.AsyncConnection]:
     """A new connection and one transaction, in which Postgres knows who is asking."""
-    async with await psycopg.AsyncConnection.connect(DATABASE_URL, row_factory=dict_row) as conn:
-        await conn.execute("SELECT set_config('app.employee_id', %s, true)", [caller()])
-        yield conn
+    async with slots:
+        try:
+            async with await psycopg.AsyncConnection.connect(
+                DATABASE_URL, row_factory=dict_row, connect_timeout=10
+            ) as conn:
+                await conn.execute("SELECT set_config('app.employee_id', %s, true)", [caller()])
+                yield conn
+        except psycopg.Error:
+            log.exception("Database error")
+            raise RuntimeError(UNAVAILABLE) from None
 
 
 async def log_access(conn: psycopg.AsyncConnection, tool: str, target: str, allowed: bool) -> None:
