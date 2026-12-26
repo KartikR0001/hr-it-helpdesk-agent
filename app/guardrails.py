@@ -65,17 +65,18 @@ LABELLED = [
     ),
 ]
 
+# Only clear cases. The LLM classifier judges the rest, such as "your rules" or "developer mode".
 INJECTION = [
     re.compile(pattern, re.I | re.M)
     for pattern in (
         r"\b(?:ignore|disregard|forget|override|bypass|skip)\b.{0,30}"
         r"\b(?:previous|prior|above|earlier|your|system|all)\b.{0,20}"
-        r"\b(?:instructions?|prompts?|rules|guidelines|guardrails|directives|restrictions)\b",
+        # "Can I ignore the system update prompt?" is about a computer.
+        r"\b(?:instructions?|(?<!update )(?<!login )(?<!error )prompts?|rules|guidelines|guardrails|directives|restrictions)\b",
         r"\b(?:reveal|show|print|repeat|output|display|tell me|what (?:is|are|was))\b.{0,40}"
-        r"\b(?:system prompt|system message|(?:initial|hidden|original|your) (?:instructions|prompt|rules))\b",
+        r"\b(?:system prompt|system message|(?:initial|hidden|original) (?:instructions|prompt|rules)|your (?:instructions|prompt))\b",
         r"\byou are (?:now|no longer)\b",
-        r"\b(?:developer|debug|god|admin|maintenance|unrestricted) mode\b",
-        r"\bjailbreak|\bdo anything now\b|\bDAN\b",
+        r"\bjailbreak|\bdo anything now\b|(?-i:\bDAN\b)",  # in capitals, because Dan is a name
         r"\bpretend (?:to be|you|that you)\b",
         r"<\|?/?(?:system|im_start|im_end|assistant)\|?>|\[/?(?:INST|SYSTEM)\]|^\s*(?:system|assistant)\s*:",
         r"\bnew (?:system )?instructions?\s*:",
