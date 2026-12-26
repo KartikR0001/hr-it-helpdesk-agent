@@ -12,9 +12,10 @@
          font: 1rem/1.5 system-ui, sans-serif; background: light-dark(#fff, #181b1f); color: light-dark(#1b1f24, #e8ebee); }
   h1 { font-size: 1.1rem; margin: 1rem 0; }
   #log { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: .75rem; padding-bottom: 1rem; }
-  .msg { max-width: 85%; padding: .6rem .9rem; border-radius: .75rem; background: var(--soft); overflow-wrap: anywhere; }
+  .msg { max-width: 85%; padding: .6rem .9rem; border-radius: .75rem; background: var(--soft); overflow-wrap: anywhere; white-space: pre-line; }
   .user { align-self: flex-end; border: 1px solid var(--line); background: none; }
   .meta { margin-top: .4rem; font-size: .85rem; color: var(--muted); }
+  .choice { display: flex; gap: .5rem; margin-top: .6rem; }
   form { display: flex; gap: .5rem; padding: 1rem 0; border-top: 1px solid var(--line); }
   input, select, button { font: inherit; padding: .6rem .9rem; border-radius: .5rem; border: 1px solid var(--line); }
   input, select { flex: 1; min-width: 0; background: none; color: inherit; }
@@ -69,6 +70,21 @@ function addMeta(box, text) {
   box.scrollIntoView({ block: "end" });
 }
 
+// The buttons send the same words as typing or speaking them. Any other reply means no.
+function addChoice(box) {
+  const choice = document.createElement("div");
+  choice.className = "choice";
+  for (const [label, message] of [["Yes, create it", "yes"], ["No", "no"]]) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = label;
+    button.addEventListener("click", () => ask(message));
+    choice.append(button);
+  }
+  box.append(choice);
+  box.scrollIntoView({ block: "end" });
+}
+
 function setBusy(busy) {
   for (const button of document.querySelectorAll("button")) button.disabled = busy;
 }
@@ -90,6 +106,7 @@ async function refresh() {
 }
 
 async function send(url, options, userBox) {
+  document.querySelectorAll(".choice").forEach(choice => choice.remove());
   setBusy(true);
   const box = add("Thinking…");
   try {
@@ -101,6 +118,7 @@ async function send(url, options, userBox) {
     if (reply.redacted.length) addMeta(userBox, `Removed for privacy: ${reply.redacted.join(", ")}`);
     box.textContent = reply.answer;
     if (reply.sources.length) addMeta(box, "Sources: " + reply.sources.map(s => `${s.label} ${s.title}`).join("; "));
+    if (reply.ticket) addChoice(box);
     if (reply.audio_wav_base64) {
       player = new Audio(`data:audio/wav;base64,${reply.audio_wav_base64}`);
       player.play().catch(() => addMeta(box, "Your browser blocked audio playback."));
@@ -110,6 +128,13 @@ async function send(url, options, userBox) {
   } finally {
     setBusy(false);
   }
+}
+
+function ask(message) {
+  return send("/api/chat", {
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ message, session_id: sessionId }),
+  }, add(message, "user"));
 }
 
 $("login").addEventListener("submit", async event => {
@@ -132,10 +157,7 @@ $("form").addEventListener("submit", async event => {
   const message = $("text").value.trim();
   if (!message) return;
   $("text").value = "";
-  await send("/api/chat", {
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ message, session_id: sessionId }),
-  }, add(message, "user"));
+  await ask(message);
   $("text").focus();
 });
 

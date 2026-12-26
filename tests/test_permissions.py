@@ -247,6 +247,7 @@ def test_simultaneous_users_never_share_an_identity(backend, monkeypatch):
                 tools, "create_ticket", {"category": "IT", "summary": "Whose is this?"}, "Done."
             )
             await helpdesk.ask("Open a ticket", "same-session", user)
+            await helpdesk.ask("yes", "same-session", user)
             state = await helpdesk.graph.aget_state(
                 {"configurable": {"thread_id": f"{user.employee_id}:same-session"}}
             )

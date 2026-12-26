@@ -13,6 +13,8 @@ from app.config import settings
 
 PIPER_VOICE = "en/en_US/ljspeech/medium/en_US-ljspeech-medium.onnx"
 VOCABULARY = "Acme HR and IT helpdesk. Employee IDs: E102, E104. VPN, laptop, annual leave, ticket."
+# For the reply to "shall I create the ticket?", where a lone "yes" is otherwise often misheard.
+YES_OR_NO = "Shall I create the ticket? Yes, please. No, thanks. Yes. No."
 
 
 def tidy_employee_ids(text: str) -> str:
@@ -41,9 +43,12 @@ class Voice:
         config = hf_hub_download("rhasspy/piper-voices", f"{PIPER_VOICE}.json")
         self.tts = PiperVoice.load(hf_hub_download("rhasspy/piper-voices", PIPER_VOICE), config)
 
-    def transcribe(self, audio: bytes) -> str:
+    def transcribe(self, audio: bytes, yes_or_no: bool = False) -> str:
         segments, _ = self.stt.transcribe(
-            io.BytesIO(audio), language="en", initial_prompt=VOCABULARY, vad_filter=True
+            io.BytesIO(audio),
+            language="en",
+            initial_prompt=YES_OR_NO if yes_or_no else VOCABULARY,
+            vad_filter=True,
         )
         return tidy_employee_ids(" ".join(s.text.strip() for s in segments))
 

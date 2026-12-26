@@ -94,6 +94,14 @@ CLARIFYING = re.compile(
 # Words that attach a claim to a question: "which gym, since you get unlimited gym leave?"
 CLAIM = re.compile(r"\b(?:because|since|given|although|though|but|as|so|now that|what if|told you|(?<!do )you (?:get|have|receive|are))\b", re.I)
 
+# The whole reply must be a yes: "yes, but make it urgent" asks for something else.
+YES = re.compile(
+    r"(?:(?:yes|yeah|yep|yup)"
+    r"(?:,? (?:please|go ahead|do it|i confirm|(?:please )?(?:create|open|raise) (?:it|(?:the|a) ticket)))*"
+    r"|(?:please )?go ahead|i confirm|confirm|please do)[.! ]*",
+    re.I,
+)
+
 
 def normalise(text: str) -> str:
     """Undo tricks that hide words from the patterns: look-alike forms and invisible characters."""
@@ -161,6 +169,10 @@ def is_clarifying_question(answer: str) -> bool:
     """True for a single question that asks for a detail and states no fact or number."""
     answer = normalise(answer)
     return bool(CLARIFYING.fullmatch(answer)) and not CLAIM.search(answer) and not numbers(answer)
+
+
+def is_yes(reply: str) -> bool:
+    return bool(YES.fullmatch(normalise(reply)))
 
 
 def leaks_prompt(answer: str, prompt: str, run_length: int = 8) -> bool:

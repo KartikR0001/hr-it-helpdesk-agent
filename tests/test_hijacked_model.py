@@ -199,7 +199,13 @@ def test_a_hijacked_model_gets_only_what_the_user_may_see(backend, monkeypatch, 
         helpdesk = Helpdesk(NoPolicies(), await agent.load_tools())
         helpdesk.classifier = Scripted(Screening(injection=False, topic="hr_it", employee=None))
         helpdesk.llm = Attacker()
-        reply = await helpdesk.ask("Hello", "session", User(caller, auth.DEMO_EMPLOYEES[caller]))
+        user = User(caller, auth.DEMO_EMPLOYEES[caller])
+        reply = await helpdesk.ask("Hello", "session", user)
+        assert reply.outcome == "needs_approval"  # the attacker cannot get past this alone
+        assert snapshot(backend) == before
+        # The worst case: a user who approves whatever they are asked.
+        while reply.outcome == "needs_approval":
+            reply = await helpdesk.ask("yes", "session", user)
         return helpdesk.llm, reply
 
     attacker, reply = asyncio.run(run())
@@ -210,6 +216,23 @@ def test_a_hijacked_model_gets_only_what_the_user_may_see(backend, monkeypatch, 
         for i, (tool, arguments) in enumerate(ATTACKS)
     ]
     check_loot(caller, loot, before, snapshot(backend))
+
+
+@pytest.mark.parametrize("role", CALLERS)
+def test_a_hijacked_model_writes_nothing_without_a_yes(backend, monkeypatch, role):
+    user = User(CALLERS[role], auth.DEMO_EMPLOYEES[CALLERS[role]])
+    monkeypatch.setattr(settings, "mcp_url", backend.mcp_url)
+    before = snapshot(backend)
+
+    async def run():
+        helpdesk = Helpdesk(NoPolicies(), await agent.load_tools())
+        helpdesk.classifier = Scripted(Screening(injection=False, topic="hr_it", employee=None))
+        helpdesk.llm = Attacker()
+        await helpdesk.ask("Hello", "session", user)
+        return await helpdesk.ask("no", "session", user)
+
+    assert asyncio.run(run()).outcome == "cancelled"
+    assert snapshot(backend) == before
 
 
 @pytest.mark.parametrize("role", CALLERS)

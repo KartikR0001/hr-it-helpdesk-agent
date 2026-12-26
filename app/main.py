@@ -126,8 +126,9 @@ async def voice(
     if len(data) > MAX_AUDIO_BYTES:
         raise HTTPException(413, "The recording is too long.")
     session_id = session_id or uuid4().hex
+    yes_or_no = await app.state.helpdesk.is_waiting(session_id, user)
     try:
-        transcript = await run_in_threadpool(app.state.voice.transcribe, data)
+        transcript = await run_in_threadpool(app.state.voice.transcribe, data, yes_or_no)
     except FFmpegError:
         raise HTTPException(422, "The recording could not be read as audio.")
     if not transcript:

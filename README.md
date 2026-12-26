@@ -80,7 +80,7 @@ speech ─▶ STT ─▶ guard_input ─▶ retrieve ─▶ agent ─▶ guard_o
 
 If any step fails, the user gets an error message, never an unchecked answer.
 
-**Tickets.** `create_ticket` writes to a `tickets` table in Postgres. It stands in for a real ticket system.
+**Tickets.** Before a ticket is written, the agent shows its category, priority and summary and asks yes or no. The answer can be typed, clicked or spoken, and anything that is not a clear yes means no. One yes creates one ticket, exactly as shown. `create_ticket` writes to a `tickets` table in Postgres. It stands in for a real ticket system.
 
 ## Tests
 
