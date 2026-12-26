@@ -1,6 +1,7 @@
 """Login, tokens and row-level security, against a real Postgres and the real MCP server."""
 
 import asyncio
+import importlib.util
 import os
 import subprocess
 import sys
@@ -155,6 +156,34 @@ def test_every_lookup_is_logged(backend):
             ("E101", "get_leave_balance", "E104", False),
             ("E101", "find_employee", "Nobody", False),
         ]
+
+
+def test_every_new_ticket_is_logged(backend):
+    with psycopg.connect(backend.admin_url, autocommit=True) as conn:
+        last = conn.execute("SELECT coalesce(max(log_id), 0) FROM access_log").fetchone()[0]
+        ticket = call(backend, "E103", "create_ticket", category="IT", summary="Broken keyboard").structuredContent
+        log = conn.execute("SELECT caller, tool, target, allowed FROM access_log WHERE log_id > %s", [last])
+        assert log.fetchall() == [("E103", "create_ticket", ticket["ticket_number"], True)]
+
+
+def test_the_caller_id_ends_with_the_transaction(backend, monkeypatch):
+    """Otherwise a shared connection could give the next caller the rows of the last one."""
+    monkeypatch.setenv("DATABASE_URL", backend.role_url)
+    spec = importlib.util.spec_from_file_location("mcp_server_under_test", ROOT / "mcp_server/server.py")
+    server = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(server)
+    monkeypatch.setattr(server, "caller", lambda: "E104")
+
+    async def run():
+        async with server.transaction() as conn:
+            seen = []
+            for _ in range(2):
+                rows = await conn.execute("SELECT caller_id() AS caller, count(*) AS visible FROM employees")
+                seen.append(await rows.fetchone())
+                await conn.commit()
+            return seen
+
+    assert asyncio.run(run()) == [{"caller": "E104", "visible": 1}, {"caller": None, "visible": 0}]
 
 
 def forge(key=None, algorithm="HS256", **changes):
