@@ -14,6 +14,7 @@ import re
 import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import date
 from typing import Annotated, Any, Literal
 
 import jwt
@@ -113,7 +114,7 @@ async def log_access(conn: psycopg.AsyncConnection, tool: str, target: str, allo
     )
 
 
-async def lookup(tool: str, employee_id: str, sql: str) -> tuple[str, list[dict[str, Any]]]:
+async def lookup(tool: str, employee_id: str, sql: str, **values: Any) -> tuple[str, list[dict[str, Any]]]:
     """Run a query about one employee, if the caller may see that employee."""
     employee_id = employee_id.upper()
     rows = []
@@ -122,7 +123,7 @@ async def lookup(tool: str, employee_id: str, sql: str) -> tuple[str, list[dict[
         allowed = await found.fetchone() is not None
         await log_access(conn, tool, employee_id, allowed)
         if allowed:
-            rows = await (await conn.execute(sql, {"id": employee_id})).fetchall()
+            rows = await (await conn.execute(sql, {"id": employee_id, **values})).fetchall()
     # Raised only now, because an exception inside the transaction would undo the log entry.
     if not allowed:
         raise ValueError(NOT_VISIBLE)
@@ -156,16 +157,19 @@ async def find_employee(
 @mcp.tool()
 async def get_leave_balance(employee_id: EmployeeId) -> dict[str, Any]:
     """Get an employee's annual and sick leave for the current year: days entitled, used and remaining."""
+    year = date.today().year
     employee_id, rows = await lookup(
         "get_leave_balance",
         employee_id,
         """SELECT leave_type, leave_year, entitled_days::float, used_days::float,
                   (entitled_days - used_days)::float AS remaining_days
            FROM leave_balances
-           WHERE employee_id = %(id)s
-             AND leave_year = (SELECT max(leave_year) FROM leave_balances WHERE employee_id = %(id)s)
+           WHERE employee_id = %(id)s AND leave_year = %(year)s
            ORDER BY leave_type""",
+        year=year,
     )
+    if not rows:  # an older balance would look like the current one
+        return {"employee_id": employee_id, "balances": [], "note": f"No leave balance is recorded for {year}."}
     return {"employee_id": employee_id, "balances": rows}
 
 

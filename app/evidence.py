@@ -76,6 +76,8 @@ RECORD_CLAIMS = {
         r"(?-i:[A-Z\d]|an? |the )",
     }.items()
 }
+# "You have no leave left" is a claim as well, and not what missing data means.
+NOTHING_LEFT = re.compile(r"\b(?:have|has) no\b.*\b(?:leave|days)\b|\ball (?:of )?(?:your|his|her|their)\b.*\b(?:leave|days)\b", re.I)
 CONDITION = re.compile(r"\b(?:if|once|when|after|until|unless|before|whether)\b", re.I)
 
 # Words that belong to a tool's results without appearing in them.
@@ -141,6 +143,14 @@ def _rows(message: ToolMessage, field: str) -> list[dict[str, Any]]:
 
 def _balances(lookups: list[ToolMessage]) -> list[dict[str, Any]]:
     return [b for m in lookups if m.name == "get_leave_balance" for b in _rows(m, "balances")]
+
+
+def missing_balance(lookups: list[ToolMessage]) -> str | None:
+    """The note of mcp_server/server.py that there is no balance for this year."""
+    if _balances(lookups):
+        return None
+    notes = (re.search(r"No leave balance is recorded for \d{4}\.", m.text) for m in lookups)
+    return next((note[0] for note in notes if note), None)
 
 
 # --- Numbers that are right without being written in a source ---
@@ -258,6 +268,7 @@ def prove(
     asked = known_numbers(question)
     is_list = without_list_numbers(draft) != draft
     balances, succeeded = _balances(lookups), {m.name for m in lookups}
+    no_balance = missing_balance(lookups)
     everything = _tokens("\n".join([*texts.values(), records]))
 
     def has_numbers(sentence: str, *labels: str) -> bool:
@@ -291,6 +302,8 @@ def prove(
             elif match and not CONDITION.search(plain[: match.end()]):
                 return None
         if _wrong_role(plain, balances):
+            return None
+        if no_balance and (RECORD_CLAIMS["get_leave_balance"].search(plain) or NOTHING_LEFT.search(plain)):
             return None
         if RECORD_CLAIMS["find_employee"].search(plain):
             names = re.findall(r"(?<=\s)[A-Z][a-z]+", plain)

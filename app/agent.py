@@ -56,6 +56,7 @@ from app.evidence import (
     SHARED_BRACKET,
     TOOL_FOR,
     known_numbers,
+    missing_balance,
     own_records,
     prove,
     without_list_numbers,
@@ -853,5 +854,8 @@ class Helpdesk:
             or unproven
             or unsupported_numbers(draft, state)
         ):
+            if note := missing_balance(lookups):  # better than "I couldn't find that"
+                source = Source(label="Employee database", title="get_leave_balance")
+                return "answered", f"{note} Please ask HR about it.", [source]
             return "no_answer", CANNED["no_answer"], []
         return "answered", answer, sources
