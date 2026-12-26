@@ -4,7 +4,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-if [ -f .env ]; then set -a; . ./.env; set +a; fi
+if [ -f .env ]; then
+  from_shell=$(export -p) # these win over .env, so that LLM_MODEL=... scripts/dev.sh works
+  set -a; . ./.env; set +a
+  eval "$from_shell"
+fi
 export HELPDESK_DB_PASSWORD="${HELPDESK_DB_PASSWORD:-helpdesk-dev}"
 export POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-postgres-dev}"
 export DATABASE_URL="postgresql://helpdesk:${HELPDESK_DB_PASSWORD}@127.0.0.1:5433/helpdesk"
