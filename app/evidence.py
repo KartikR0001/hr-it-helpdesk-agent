@@ -6,15 +6,17 @@ and figures in the wrong role, but not every wrong conclusion. See "Known limits
 
 import json
 import re
+from decimal import Decimal
 from typing import Any
 
 from langchain_core.messages import ToolMessage
 
-from app.guardrails import EMAIL, LINK, is_clarifying_question, normalise, numbers
+from app.guardrails import EMAIL, LINK, is_clarifying_question, normalise, numbers, write_halves
 from app.rag import Excerpt
 
 LABEL = r"[A-Z]{2}-\d{2} §\d+"
 CITATION = re.compile(rf"\[({LABEL})\]")
+SHARED_BRACKET = re.compile(rf"\[({LABEL}(?:(?:,|;| and| &)? ?{LABEL})+)\]")
 
 # --- Which records does a question need? ---
 
@@ -25,7 +27,7 @@ TOOL_FOR = {
     "equipment": "get_it_assets",
 }
 _LEAVE = r"(?:leave|holidays?|vacation|sick days?|days off|time off|pto)"
-_DEVICE = r"(?:laptop|monitor|screen|devices?|equipment|computer|phone|keyboard|headset|hardware)"
+_DEVICE = r"(?:laptops?|monitors?|screens?|devices?|equipment|computers?|phones?|keyboards?|headsets?|hardware)"
 # Questions about the user's own records. The classifier finds more; these never depend on it.
 OWN_RECORDS = [
     (records, re.compile(pattern, re.I))
@@ -129,18 +131,67 @@ def _tokens(text: str) -> str:
     return f" {' '.join(re.findall(r'[a-z0-9]+', text.lower()))} "
 
 
+def _rows(message: ToolMessage, field: str) -> list[dict[str, Any]]:
+    try:
+        rows = json.loads(message.text).get(field, [])
+    except (ValueError, AttributeError):
+        return []
+    return [row for row in rows if isinstance(row, dict)]
+
+
 def _balances(lookups: list[ToolMessage]) -> list[dict[str, Any]]:
-    found = []
-    for message in lookups:
-        if message.name == "get_leave_balance":
-            try:
-                found += json.loads(message.text).get("balances", [])
-            except (ValueError, AttributeError):
-                pass
-    return found
+    return [b for m in lookups if m.name == "get_leave_balance" for b in _rows(m, "balances")]
+
+
+# --- Numbers that are right without being written in a source ---
+
+LIST_NUMBER = re.compile(r"^([ \t]*)(\d+)[.)][ \t]+", re.M)
+_COUNT = r"\b(\d+|two|three|four|five|six|seven|eight|nine|ten)"
+COUNTS = re.compile(
+    rf"{_COUNT} (?:(?:other|company|assigned|different) )?"
+    r"(?P<kind>laptop|monitor|phone|tablet|headset|keyboard|device|item|asset|piece)s?\b(?: of equipment)?"
+    rf"|{_COUNT} (?:(?P<status>pending|approved|rejected) )?(?:annual |sick )?(?:leave |time off )?requests?\b",
+    re.I,
+)
+
+
+def without_list_numbers(text: str) -> str:
+    """Without the "1." and "2." of a numbered list, if they really count from one."""
+    found = [int(number) for _, number in LIST_NUMBER.findall(text)]
+    return LIST_NUMBER.sub(r"\1", text) if len(found) > 1 and found == [*range(1, len(found) + 1)] else text
+
+
+def without_right_counts(text: str, lookups: list[ToolMessage]) -> str:
+    """Without the counts that match a lookup: "2 devices" for a result with two of them."""
+
+    def check(match: re.Match) -> str:
+        count = next(iter(numbers(match[0])))
+        if kind := (match["kind"] or "").lower():
+            for message in (m for m in lookups if m.name == "get_it_assets"):
+                rows = _rows(message, "assets")
+                if kind not in ("device", "item", "asset", "piece"):
+                    rows = [row for row in rows if row.get("asset_type") == kind]
+                if len(rows) == count:
+                    return kind
+        else:
+            for message in (m for m in lookups if m.name == "get_leave_requests"):
+                status = (match["status"] or "").lower()
+                rows = [r for r in _rows(message, "requests") if status in ("", r.get("status"))]
+                if len(rows) == count:
+                    return f"{status} request"
+        return match[0]
+
+    return COUNTS.sub(check, text)
+
+
+def known_numbers(text: str) -> set[Decimal | str]:
+    """The numbers of a source. "15:00" also proves "until 15"."""
+    found = set(numbers(text))
+    return found | {Decimal(n.split(":")[0]) for n in found if isinstance(n, str) and ":" in n}
 
 
 _N = r"(?P<n>\d+(?:\.\d+)?)"
+NUMBER_WORDS = "zero one two three four five six seven eight nine ten".split()
 ROLES = {
     "remaining_days": (
         re.compile(rf"(?<!up to )(?<![\d.]){_N} (?:\w+ ){{0,4}}(?:left|remain\w*|available)\b", re.I),
@@ -155,6 +206,8 @@ ROLES = {
 
 def _wrong_role(sentence: str, balances: list[dict[str, Any]]) -> bool:
     """True if the days used are given as the days left, or sick days as annual leave."""
+    for number, word in enumerate(NUMBER_WORDS):
+        sentence = re.sub(rf"\b{word}\b", str(number), sentence, flags=re.I)
     for field, patterns in ROLES.items():
         for match in (m for p in patterns for m in p.finditer(sentence)):
             kinds = [k for k in ("annual", "sick") if k in match[0].lower()]
@@ -177,7 +230,7 @@ def _split(draft: str) -> list[str]:
     for text, space in zip(parts[::2], [*parts[1::2], ""]):
         open_part += text + space
         # "No." and "To do this:" belong to what follows.
-        if text and not re.fullmatch(r"(?:yes|no|sorry|sure|certainly|of course)[.!,]|.*:", text, re.I | re.S):
+        if text and not re.fullmatch(r"(?:yes|no|sorry|sure|certainly|of course)[.!,]|\s*\d+[.)]|.*:", text, re.I | re.S):
             sentences.append(open_part)
             open_part = ""
     return sentences + ([open_part] if open_part else [])
@@ -201,14 +254,15 @@ def prove(
     dropped, unless the answer starts with one: then the rest may not make sense."""
     texts = {e.label: f"{e.title}\n{e.text}" for e in excerpts}
     records = "\n".join(f"{TOOL_WORDS.get(m.name, '')}\n{m.text}" for m in lookups)
-    recorded = set(numbers("\n".join(m.text for m in lookups)))
-    asked = set(numbers(question))
+    recorded = known_numbers("\n".join(m.text for m in lookups))
+    asked = known_numbers(question)
+    is_list = without_list_numbers(draft) != draft
     balances, succeeded = _balances(lookups), {m.name for m in lookups}
     everything = _tokens("\n".join([*texts.values(), records]))
 
     def has_numbers(sentence: str, *labels: str) -> bool:
-        used = set(numbers(sentence))
-        known = recorded.union(*(numbers(texts[label]) for label in labels))
+        used = set(numbers(without_right_counts(sentence, lookups)))
+        known = recorded.union(*(known_numbers(texts[label]) for label in labels))
         if used <= known:
             return True
         # A number that only the user mentioned may be repeated to compare it, but not to agree with it.
@@ -217,7 +271,13 @@ def prove(
 
     def check(sentence: str) -> str | None:
         cited = [label for label in CITATION.findall(sentence) if label in texts]
-        plain = normalise(_uncite(sentence))
+        plain = normalise(write_halves(_uncite(sentence)))
+        if is_list:
+            plain = LIST_NUMBER.sub("", plain)
+        # "You have 2 laptops" is wrong for one laptop, even if a 2 occurs somewhere else.
+        if "get_it_assets" in succeeded and RECORD_CLAIMS["get_it_assets"].search(plain):
+            if any(m["kind"] for m in COUNTS.finditer(without_right_counts(plain, lookups))):
+                return None
         words = _words(plain)
         if plain.endswith("?"):
             return sentence if CLOSING.fullmatch(plain) or is_clarifying_question(plain) else None

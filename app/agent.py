@@ -48,7 +48,19 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.auth import User, mcp_headers
 from app.config import settings
-from app.evidence import CITATION, OWN, RECORD_CLAIMS, TOOL_FOR, own_records, prove
+from app.evidence import (
+    CITATION,
+    LABEL,
+    OWN,
+    RECORD_CLAIMS,
+    SHARED_BRACKET,
+    TOOL_FOR,
+    known_numbers,
+    own_records,
+    prove,
+    without_list_numbers,
+    without_right_counts,
+)
 from app.guardrails import (
     asks_for_credentials,
     is_clarifying_question,
@@ -326,7 +338,8 @@ async def load_tools() -> list[BaseTool]:
 
 def unsupported_numbers(draft: str, state: "State") -> list[str]:
     """Numbers in the draft that no source of this turn contains."""
-    draft = CITATION.sub("", draft)
+    draft = CITATION.sub("", with_brackets(draft, state))
+    draft = without_right_counts(without_list_numbers(draft), tool_results(state["messages"]))
     for excerpt in state["excerpts"]:  # the label may also be written without brackets
         draft = re.sub(rf"{re.escape(excerpt.label)}(?!\d)", "", draft)
     sources = [
@@ -335,12 +348,13 @@ def unsupported_numbers(draft: str, state: "State") -> list[str]:
         *(f"{e.title}\n{e.text}" for e in state["excerpts"]),
         *(m.text for m in tool_results(state["messages"])),
     ]
-    known = numbers("\n".join(sources))
+    known = known_numbers("\n".join(sources))
     return [written for value, written in numbers(draft).items() if value not in known]
 
 
 def with_brackets(draft: str, state: "State") -> str:
-    """The LLM sometimes leaves out the brackets around a label."""
+    """The LLM sometimes leaves out the brackets around a label, or puts two labels in one pair."""
+    draft = SHARED_BRACKET.sub(lambda m: " ".join(f"[{x}]" for x in re.findall(LABEL, m[1])), draft)
     for excerpt in state["excerpts"]:
         draft = re.sub(rf"(?<!\[){re.escape(excerpt.label)}(?!\d|\])", f"[{excerpt.label}]", draft)
     return draft

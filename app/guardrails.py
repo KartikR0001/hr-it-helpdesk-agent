@@ -122,6 +122,8 @@ UNITS = "zero one two three four five six seven eight nine ten eleven twelve thi
 TENS = "twenty thirty forty fifty sixty seventy eighty ninety".split()
 NUMBER = re.compile(
     r"(?P<id>[A-Za-z]+\d[A-Za-z0-9]*)"  # an identifier such as E102 counts as a whole
+    r"|(?<![\d.:])(?P<hour12>1[0-2]|0?[1-9])(?::(?P<minute12>[0-5]\d))? ?(?P<half>[ap])\.?m\b"  # 3 PM
+    r"|(?<![\d.:])(?P<hour>[01]?\d|2[0-3]):(?P<minute>[0-5]\d)(?![\d:])"  # 15:00
     r"|(?P<digits>\d{1,3}(?:,\d{2,3})*,\d{3}(?!\d)(?:\.\d+)?|\d+(?:\.\d+)?)"
     rf"|\b(?P<tens>{'|'.join(TENS)})(?:[ -](?P<unit>{'|'.join(UNITS[1:10])}))?\b"
     # "one" is left out, because it is usually a pronoun: "which one?"
@@ -235,12 +237,28 @@ def looks_like_injection(text: str) -> bool:
     return any(pattern.search(text) for pattern in INJECTION)
 
 
+def write_halves(text: str) -> str:
+    """Write "8 and a half", "eight and a half" and "8½" as 8.5."""
+    def as_decimal(match: re.Match) -> str:
+        word = match[1].lower()
+        return f"{UNITS.index(word) if word in UNITS else word}.5"
+
+    text = re.sub(r"(\d) ?½", r"\1.5", text)  # before normalise(), which would make it 81/2
+    return re.sub(rf"\b(\d+|{'|'.join(UNITS)}) and (?:a|one) half\b", as_decimal, text, flags=re.I)
+
+
 def numbers(text: str) -> dict[Decimal | str, str]:
-    """Every number in the text, in digits or words, and how it was written. 8.5 equals 8.50."""
+    """Every number in the text, in digits or words, and how it was written. 8.5 equals 8.50,
+    and 3 PM equals 15:00."""
     found: dict[Decimal | str, str] = {}
-    for match in NUMBER.finditer(normalise(text)):
+    for match in NUMBER.finditer(normalise(write_halves(text))):
         if match["id"]:
             value = match["id"].upper()
+        elif match["half"]:
+            hour = int(match["hour12"]) % 12 + (12 if match["half"].lower() == "p" else 0)
+            value = f"{hour}:{match['minute12'] or '00'}"
+        elif match["hour"]:
+            value = f"{int(match['hour'])}:{match['minute']}"
         elif match["digits"]:
             value = Decimal(match["digits"].replace(",", ""))
         elif match["tens"]:

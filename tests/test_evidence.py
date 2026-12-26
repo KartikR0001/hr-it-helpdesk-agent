@@ -159,6 +159,79 @@ def test_a_citation_that_does_not_support_the_sentence_is_removed():
     assert [s.label for s in sources] == ["Employee database"]
 
 
+# --- Correct answers that used to be blocked ---
+
+
+@pytest.mark.parametrize("separator", [", ", "; ", " and ", ","])
+def test_two_labels_in_one_bracket_are_two_citations(separator):
+    draft = f"Up to 5 unused annual leave days carry over, but sick leave does not [HR-01 §3{separator}HR-01 §4]."
+    outcome, answer, sources = judge(draft)
+    assert outcome == "answered"
+    assert answer.endswith("[HR-01 §3] [HR-01 §4].")
+    assert [s.label for s in sources] == ["HR-01 §3", "HR-01 §4"]
+
+
+def test_a_made_up_label_in_a_shared_bracket_is_removed():
+    answer = judge("Up to 5 unused annual leave days carry over [HR-01 §3, HR-09 §1].")[1]
+    assert answer == "Up to 5 unused annual leave days carry over [HR-01 §3]."
+
+
+TIMES = result("get_it_assets", {"assets": [{"asset_type": "laptop", "pickup": "15:00", "return": "09:30"}]})
+TWO_LAPTOPS = result("get_it_assets", {"assets": [{"asset_type": "laptop"}, {"asset_type": "laptop"}, {"asset_type": "monitor"}]})
+
+
+@pytest.mark.parametrize(
+    "draft, lookup",
+    [
+        ("You have 1 laptop and 1 monitor.", assets),
+        ("You have 2 devices: a laptop and a monitor.", assets),
+        ("You have two devices assigned to you.", assets),
+        ("You have 2 laptops and 1 monitor, so 3 devices.", TWO_LAPTOPS),
+        ("You have 1 pending leave request.", requests),
+        ("You have 8 and a half days left.", balance),
+        ("You have eight and a half days left.", balance),
+        ("You have 8½ days left.", balance),
+        ("Your laptop is ready at 3 PM.", TIMES),
+        ("Your laptop pickup is at 3:00 p.m. sharp.", TIMES),
+        ("The return of your laptop is at 9:30 am.", TIMES),
+        ("1. You have a laptop.\n2. You have a monitor.", assets),
+        ("Your devices:\n1) MacBook Pro 14\n2) Dell U2723QE monitor\n3) No other equipment assigned", assets),
+    ],
+)
+def test_other_ways_to_write_a_correct_number(draft, lookup):
+    question, excerpts = HumanMessage("question"), []  # no policy that happens to contain the number
+    state = {"messages": [question, lookup, AIMessage(draft)], "excerpts": excerpts, "needs_lookup": False}
+    assert Helpdesk.check_answer(draft, state)[:2] == ("answered", draft)
+
+
+@pytest.mark.parametrize(
+    "draft, lookup",
+    [
+        ("You have 2 laptops.", assets),
+        ("You have 5 monitors.", assets),  # there is a 5 in a date
+        ("You have 3 devices.", assets),
+        ("You have 1 laptop.", TWO_LAPTOPS),
+        ("You have 1 approved leave request.", requests),
+        ("You have 2 days left.", balance),  # two rows, which is no number of days
+        ("You have 15 and a half days left.", balance),  # used, not left
+        ("You have fifteen and a half days left.", balance),
+        ("You have 7 and a half days left.", balance),
+        ("Your laptop is ready at 3 AM.", TIMES),
+        ("Your laptop is ready at 15:30.", TIMES),
+        ("6. You have a laptop.\n9. You have a monitor.", assets),  # no list, so numbers without a source
+        ("1. You have a laptop.\n2. You have 5 monitors.", assets),
+    ],
+)
+def test_wrong_numbers_are_still_blocked(draft, lookup):
+    state = {"messages": [HumanMessage("question"), lookup, AIMessage(draft)], "excerpts": [], "needs_lookup": False}
+    assert Helpdesk.check_answer(draft, state)[0] == "no_answer"
+
+
+def test_a_time_from_a_policy_can_be_written_in_another_way():
+    draft = "Everyone should be reachable between 10 AM and 3 PM in their local time zone [HR-03 §2]."
+    assert judge(draft, document="HR-03")[:2] == ("answered", draft)
+
+
 # --- Lookups ---
 
 
