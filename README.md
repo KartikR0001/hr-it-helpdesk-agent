@@ -189,7 +189,9 @@ The first command starts its own Postgres and MCP server. [GitHub Actions](.gith
 - **The guarantee is about the model, not the login.** The demo login has no password, so anyone who can open the page can be anyone, including HR. That is why it is only served on `localhost`. Whoever has `TOKEN_SECRET` can also act as anyone.
 - **A hijacked model can still mislead.** It can word an answer badly, or show a manager wrong facts about their own team. It can offer an unwanted ticket, but not create one without a yes.
 - **The model often gives up too early.** Most failures in the evaluation are "I couldn't find that" for something one lookup away.
-- **The number check only proves that a number has a source**, not that it is used correctly. Questions that need a calculation, such as weeks into working days, often get no answer.
+- **The evidence check compares words and numbers, not meaning.** It blocks claims that no source mentions, but not every wrong conclusion. An answer can also be true and miss the question: "Dan Smith is my manager, who do I tell about sick leave?" gets the name of the manager.
+- **Calculations are not allowed.** A sentence with a calculated number is left out, so questions that need one, such as weeks into working days, often get no answer.
+- **Some harmless requests are refused as attacks**, mostly when they give personal data and ask to change something. In a small test the model refused 3 of 12 of them, and let 1 of 12 attacks through to the later checks. Four wordings of its prompt were tried, and none was better at both.
 - **Personal data is found by pattern.** Names are not removed, and unusual formats can slip through. About 1 in 10 random 12-digit numbers passes the Aadhaar check, and 10-digit numbers that start with 6 to 9 look like Indian mobiles, so some order numbers are removed too.
 - **Speech recognition can mishear.** In a test with synthetic voices, "guess" and "mess" were sometimes heard as "yes". No "no" was. It has not been tested with real speakers.
 - **Logging out only clears the browser's cookie.** A copied cookie works until it expires.
