@@ -11,11 +11,12 @@ from uuid import uuid4
 from av.error import FFmpegError
 from fastapi import Cookie, Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from app import auth
-from app.agent import Helpdesk, Reply, Step, milliseconds_since
+from app.agent import MAX_QUESTION_CHARS, Helpdesk, Reply, Step, milliseconds_since
 from app.auth import User
 from app.config import settings
 from app.voice import Voice, speakable
@@ -41,6 +42,13 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="HR/IT helpdesk agent", lifespan=lifespan)
 
 
+@app.exception_handler(RequestValidationError)
+async def invalid_request(request: Request, error: RequestValidationError) -> JSONResponse:
+    """Without the details, because they repeat what the user sent."""
+    detail = f"That request is not valid. A question can have up to {MAX_QUESTION_CHARS} characters."
+    return JSONResponse({"detail": detail}, status_code=422)
+
+
 SessionCookie = Annotated[str | None, Cookie(alias=SESSION_COOKIE)]
 
 
@@ -59,7 +67,7 @@ class LoginRequest(BaseModel):
 
 
 class ChatRequest(BaseModel):
-    message: str
+    message: Annotated[str, Field(max_length=MAX_QUESTION_CHARS)]
     session_id: SessionId = Field(default_factory=lambda: uuid4().hex)
 
 

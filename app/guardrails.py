@@ -12,7 +12,8 @@ from urllib.parse import urlsplit
 
 from app.config import settings
 
-EMAIL = re.compile(r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b")
+# Starts only where a name can start; otherwise "a.a.a..." takes quadratic time.
+EMAIL = re.compile(r"(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b")
 CARD = re.compile(r"(?<![\w-])\d(?:[ -]?\d){12,18}(?![\w-])")
 # Twelve digits that are not part of a longer number written in groups of four.
 AADHAAR = re.compile(r"(?<![\w+-])(?<!\d{4} )[2-9]\d{3}[ -]?\d{4}[ -]?\d{4}(?![\w-])(?! \d{4}\b)")

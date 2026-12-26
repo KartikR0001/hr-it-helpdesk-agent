@@ -80,6 +80,7 @@ def test_the_agent_asks_first_and_one_yes_creates_one_ticket(tickets):
         "How many leave days do I have left?",
         "",
         "yes " * 1000,
+        "yes" + " " * 3000,  # too long, so not a clear yes
     ],
 )
 def test_anything_but_a_clear_yes_means_no(tickets, reply):

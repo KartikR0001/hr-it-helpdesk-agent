@@ -451,13 +451,17 @@ class Helpdesk:
 
     async def answer(self, question: str, session_id: str, user: User) -> Reply:
         start = time.perf_counter()
-        question, redacted = redact(normalise(question))
+        # First of all, because the checks below read the whole text.
+        question = normalise(question) if len(question) <= MAX_QUESTION_CHARS else ""
+        if len(question) > MAX_QUESTION_CHARS:  # one character can stand for a whole phrase
+            question = ""
+        question, redacted = redact(question)
         found = f"Removed {', '.join(redacted)}" if redacted else "Nothing found"
         trace = [Step(name="Remove personal data", result=found, ms=milliseconds_since(start))]
         config = self.thread(session_id, user)
         waiting = await self.is_waiting(session_id, user)
-        if not waiting and (not question or len(question) > MAX_QUESTION_CHARS):
-            return Reply(question=question[:200], answer=CANNED["invalid"], outcome="invalid", trace=trace)
+        if not waiting and not question:
+            return Reply(question=question, answer=CANNED["invalid"], outcome="invalid", trace=trace)
 
         turn: State | Command = {
             "question": question,
@@ -471,7 +475,7 @@ class Helpdesk:
         if waiting:
             # The reply to "shall I create it?" goes straight to the waiting node. It is only ever
             # read as yes or no, so it needs no classifier and never reaches the LLM.
-            turn, question = Command(resume=is_yes(question), update={"trace": trace}), question[:200]
+            turn = Command(resume=is_yes(question), update={"trace": trace})
         try:
             state = await self.graph.ainvoke(turn, config, context=user)
         except Exception:
