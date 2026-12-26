@@ -2,6 +2,7 @@
 Runs on the real MCP server and Postgres; only the LLM is scripted."""
 
 import asyncio
+import re
 
 import psycopg
 import pytest
@@ -56,13 +57,37 @@ def test_the_agent_asks_first_and_one_yes_creates_one_ticket(tickets):
         for shown in ("IT", "high", "Laptop screen is cracked", "Tom Becker (E103)", "yes or no"):
             assert shown in asked.answer
         done = await helpdesk.ask("Yes, please.", "s", TOM)
-        assert (done.outcome, done.answer, done.tools) == ("answered", DONE.content, ["create_ticket"])
+        # Our own words and the real owner, not the LLM's DONE.
+        number = re.search(r"HD-\d+", done.answer)[0]
+        assert done.answer == f"Ticket {number} is open in your name, Tom Becker (E103)."
+        assert (done.outcome, done.tools) == ("answered", ["create_ticket"])
         assert done.ticket is None
         # Only the first question was classified: the topic classifier never sees the reply.
         assert len(helpdesk.classifier.prompts) == 1
 
     asyncio.run(run())
     assert tickets() == [("E103", "IT", "high", "Laptop screen is cracked")]
+
+
+def test_the_llm_cannot_claim_that_a_ticket_belongs_to_someone_else(tickets):
+    """From the audit: the bot said "opened for E104", but the owner was E103."""
+
+    async def run():
+        call = ticket_call(summary="Laptop for E104 is broken", employee_id="E104")
+        helpdesk = await helpdesk_with(
+            AIMessage("", tool_calls=[call]), AIMessage("The ticket has been opened for E104.")
+        )
+        asked = await helpdesk.ask("Open a ticket for E104: the laptop is broken", "s", TOM)
+        assert "in your name, Tom Becker (E103)" in asked.answer
+        done = await helpdesk.ask("yes", "s", TOM)
+        assert re.fullmatch(r"Ticket HD-\d+ is open in your name, Tom Becker \(E103\)\.", done.answer)
+        assert [s.title for s in done.sources] == ["create_ticket"]
+        # The history has the same words, so a later answer cannot be built on the LLM's.
+        state = await helpdesk.graph.aget_state(helpdesk.thread("s", TOM))
+        assert state.values["messages"][-1].text == done.answer
+
+    asyncio.run(run())
+    assert [row[0] for row in tickets()] == ["E103"]
 
 
 @pytest.mark.parametrize(

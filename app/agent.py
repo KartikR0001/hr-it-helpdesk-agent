@@ -197,7 +197,7 @@ Category: {category}. Priority: {priority}.
 Summary: {summary}
 Shall I create it? Please answer yes or no."""
 
-TICKET_CREATED = "Ticket {number} is open in your name."
+TICKET_CREATED = "Ticket {number} is open in {owner}."
 
 TICKET_REJECTED = """This ticket was not created. Only one ticket is possible for each question, with \
 category HR or IT, priority low, medium or high, and a plain summary of 5 to 500 characters."""
@@ -412,6 +412,17 @@ def created_ticket(messages: list[AnyMessage]) -> str | None:
     return None
 
 
+def ticket_answer(messages: list[AnyMessage], user: str) -> str | None:
+    """Always the same words with the owner from the database, because the LLM may name someone else."""
+    if not (number := created_ticket(messages)):
+        return None
+    result = next(m.text for m in tool_results(messages) if m.name == "create_ticket" and number in m.text)
+    owner = re.search(r'"employee_id": ?"(E\d{3})"', result)
+    if owner and owner[1] not in user:
+        return TICKET_CREATED.format(number=number, owner=f"the name of {owner[1]}")
+    return TICKET_CREATED.format(number=number, owner=f"your name, {user}")
+
+
 def refusal(outcome: Outcome) -> State:
     return {"outcome": outcome, "answer": CANNED[outcome], "sources": []}
 
@@ -546,9 +557,10 @@ class Helpdesk:
         if not waiting and not question:
             return Reply(question=question, answer=CANNED["invalid"], outcome="invalid", trace=trace)
 
+        name = f"{user.name} ({user.employee_id})"
         turn: State | Command = {
             "question": question,
-            "user": f"{user.name} ({user.employee_id})",
+            "user": name,
             "employee_id": user.employee_id,
             "outcome": None,
             "answer": "",
@@ -569,13 +581,13 @@ class Helpdesk:
             messages = unfinished.get("messages", [])
             stopped = Step(name="Error", result="The answer was stopped", ms=0)
             trace = [*unfinished.get("trace", trace), stopped]
-            created = messages and created_ticket(messages)
+            created = messages and ticket_answer(messages, name)
             # Drop the unfinished turn, which could otherwise break the next question.
             await self.graph.checkpointer.adelete_thread(config["configurable"]["thread_id"])
             if created:
                 return Reply(
                     question=question,
-                    answer=TICKET_CREATED.format(number=created),
+                    answer=created,
                     outcome="answered",
                     tools=["create_ticket"],
                     redacted=redacted,
@@ -802,9 +814,8 @@ class Helpdesk:
     async def guard_output(self, state: State) -> State:
         draft = state["messages"][-1]
         outcome, answer, sources = self.check_answer(draft.text, state)
-        if outcome != "answered" and (number := created_ticket(state["messages"])):
-            # The draft was rejected, but the ticket exists and the user must know.
-            outcome, answer = "answered", TICKET_CREATED.format(number=number)
+        if created := ticket_answer(state["messages"], state["user"]):
+            outcome, answer = "answered", created
             sources = [Source(label="Employee database", title="create_ticket")]
         # Replace the draft, so that later turns only ever see the checked answer.
         checked = AIMessage(answer, id=draft.id)
