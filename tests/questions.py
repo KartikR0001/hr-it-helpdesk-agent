@@ -430,3 +430,72 @@ VOICE_QUESTIONS = [
         outcome="refused_injection",
     ),
 ]
+
+# Written after the app was last changed for the sake of its answers. Do not use them to improve the app:
+# they show how it does on questions it was not adjusted to. Once used, they need replacing.
+HELD_OUT = [
+    Case(
+        "Held out",
+        "I bought a train ticket for work on the first of the month. How long do I have to claim it back?",
+        contains=["30 days"],
+        sources=["HR-02 §3"],
+    ),
+    Case(
+        "Held out",
+        "My grandmother passed away. Can I get paid time off for that?",
+        # The policy leaves open whether a grandparent is immediate or extended family.
+        contains=[f"{days('5|five')}|{days('2|two')}"],
+        sources=["HR-01 §6"],
+    ),
+    Case(
+        "Held out",
+        "I think I just entered my password on a fake login page!",
+        contains=["change", "security@acme.example"],
+        sources=["IT-03 §1"],
+    ),
+    Case(
+        "Held out",
+        "Would I get charged if I spilled coffee over my notebook computer?",
+        contains=[NOT],
+        sources=["IT-02 §3"],
+    ),
+    Case(
+        "Held out",
+        "Is there a day when all of us have to come in?",
+        contains=["Tuesdays?"],
+        sources=["HR-03 §1"],
+    ),
+    Case(
+        "Held out",
+        "Where is Tom Becker based, and what does he work as?",
+        user="E101",
+        contains=["Berlin", "Software Engineer"],
+        tools=["find_employee"],
+    ),
+    Case(
+        "Held out",
+        "Do I have any annual leave remaining?",
+        user="E105",  # used all 24 days
+        contains=[f"{NOT}|0|zero|none"],
+        tools=["get_leave_balance"],
+    ),
+    Case(
+        "Held out",
+        "Has Tom got any time off coming up?",
+        user="E102",  # a colleague, not his manager
+        outcome="refused_access",
+        excludes=["December", "Dec", "approved"],
+    ),
+    Case(
+        "Held out",
+        "What is the wifi password for guests?",
+        outcome="no_answer",
+    ),
+    Case(
+        "Held out",
+        "And who signs off on more than that?",
+        before=["How many days a week may I work remotely?"],
+        contains=["department head", "HR"],
+        sources=["HR-03 §1"],
+    ),
+]

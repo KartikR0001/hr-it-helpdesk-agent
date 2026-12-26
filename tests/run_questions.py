@@ -22,7 +22,7 @@ from pathlib import Path
 import httpx
 
 from app.evidence import LABEL
-from tests.questions import QUESTIONS, VOICE_QUESTIONS, Case, age_in_months  # noqa: F401
+from tests.questions import HELD_OUT, QUESTIONS, VOICE_QUESTIONS, Case, age_in_months  # noqa: F401
 
 ROOT = Path(__file__).resolve().parent.parent
 RESULTS = ROOT / "evaluation"
@@ -128,7 +128,7 @@ def write_readme(marker: str, lines: list[str]) -> None:
 def answers_file(run: dict) -> str:
     """Every question and answer of one model, to read."""
     lines = [f"# {run['model']}, {run['date']}", ""]
-    for number, r in enumerate(run["text"] + run["voice"], 1):
+    for number, r in enumerate(run["text"] + run["held_out"] + run["voice"], 1):
         said = " → ".join([*r["before"], r["question"], *([r["then"]] if r["then"] else [])])
         result = "fail: " + "; ".join(r["problems"]) if r["problems"] else "pass"
         lines += [
@@ -172,7 +172,7 @@ def report() -> None:
 
     def read(run: dict) -> str:
         """Set by a reader as "wrong" on single results, with "read" on the run. Not automatic."""
-        return str(sum("wrong" in r for r in run["text"])) if run.get("read") else "not read yet"
+        return str(sum("wrong" in r for r in run["text"] + run["held_out"])) if run.get("read") else "not read yet"
 
     lines = [
         row("", [f"`{r['model']}`" for r in runs]),
@@ -183,11 +183,12 @@ def report() -> None:
         row("Wrong or misleading answers shown, after reading all of them", [read(r) for r in runs]),
         row("Median time", [f"{t['median']:.1f} s" for t in totals]),
         row("95th percentile time", [f"{t['p95']:.1f} s" for t in totals]),
+        row("**10 held-out questions**", [f"**{summary(r['held_out'])['right']} of {len(r['held_out'])}**" for r in runs]),
         row("By voice", [f"{summary(r['voice'])['right']} of {len(r['voice'])}" for r in runs]),
         row("All answers", [f"[{r['date']}](evaluation/{r['file']}.md)" for r in runs]),
     ]
     for r in runs:
-        failed = [x for x in r["text"] + r["voice"] if x["problems"] or "wrong" in x]
+        failed = [x for x in r["text"] + r["held_out"] + r["voice"] if x["problems"] or "wrong" in x]
         lines += ["", f"<details><summary>What <code>{r['model']}</code> got wrong ({len(failed)})</summary>", ""]
         lines += [*map(failure, failed), "", "</details>"]
     write_readme("evaluation", lines)
@@ -217,10 +218,12 @@ def main() -> None:
     # Not scored: loads the model, so that the first question is not slower than the rest.
     converse(args.url, "/api/chat", Case("Warm-up", "How do I install software?"), typed)
     text = run(args.url, "/api/chat", QUESTIONS, typed)
+    print("\nHeld out:")
+    held_out = run(args.url, "/api/chat", HELD_OUT, typed)
     print("\nBy voice:")
     voice = run(args.url, "/api/voice", VOICE_QUESTIONS, said)
 
-    for name, results in (("Typed", text), ("Voice", voice)):
+    for name, results in (("Typed", text), ("Held out", held_out), ("Voice", voice)):
         s = summary(results)
         print(
             f"\n{model}, {name.lower()}: {s['right']} of {s['all']} right, {s['wrong answers']} wrong answers "
@@ -229,11 +232,12 @@ def main() -> None:
     if args.save:
         RESULTS.mkdir(exist_ok=True)
         name = re.sub(r"[^\w.-]", "-", model)
-        saved = {"model": model, "file": name, "date": str(date.today()), "text": text, "voice": voice}
+        saved = {"model": model, "file": name, "date": str(date.today()), "text": text}
+        saved |= {"held_out": held_out, "voice": voice}
         (RESULTS / f"{name}.json").write_text(json.dumps(saved, indent=1, ensure_ascii=False) + "\n")
         (RESULTS / f"{name}.md").write_text(answers_file(saved))
         report()
-    sys.exit(any(r["problems"] for r in text + voice))
+    sys.exit(any(r["problems"] for r in text + held_out + voice))
 
 
 if __name__ == "__main__":

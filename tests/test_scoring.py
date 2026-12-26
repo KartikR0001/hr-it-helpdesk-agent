@@ -4,7 +4,7 @@ import re
 
 import pytest
 
-from tests.questions import QUESTIONS, VOICE_QUESTIONS
+from tests.questions import HELD_OUT, QUESTIONS, VOICE_QUESTIONS
 from tests.run_questions import problems
 
 
@@ -74,6 +74,6 @@ def test_right_answers_pass(question, answer):
 
 def test_no_question_is_satisfied_by_a_bare_number():
     """A number could be anything. It needs a unit, a sign or a name."""
-    for case in QUESTIONS + VOICE_QUESTIONS:
+    for case in QUESTIONS + HELD_OUT + VOICE_QUESTIONS:
         for pattern in case.contains:
             assert not re.fullmatch(r"[\d.\\|b]+(?:\|[a-z]+)*", pattern), (case.question, pattern)
