@@ -20,11 +20,12 @@ from app import auth
 from app.agent import MAX_QUESTION_CHARS, Helpdesk, Reply, Step, milliseconds_since
 from app.auth import User
 from app.config import settings
-from app.voice import NoAudio, Voice, speakable
+from app.voice import MAX_SECONDS, NoAudio, TooLong, Voice, speakable
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 
 MAX_AUDIO_BYTES = 10 * 1024 * 1024
+TOO_LONG = f"The recording is too long. Please keep it under {MAX_SECONDS} seconds."
 INDEX_HTML = Path(__file__).parent / "static" / "index.html"
 SESSION_COOKIE = "helpdesk_session"
 SessionId = Annotated[str, Field(min_length=1, max_length=64)]
@@ -136,12 +137,14 @@ async def voice(
 ) -> VoiceResponse:
     data = await audio.read(MAX_AUDIO_BYTES + 1)
     if len(data) > MAX_AUDIO_BYTES:
-        raise HTTPException(413, "The recording is too long.")
+        raise HTTPException(413, TOO_LONG)
     session_id = session_id or uuid4().hex
     yes_or_no = await app.state.helpdesk.is_waiting(session_id, user)
     start = time.perf_counter()
     try:
         transcript = await run_in_threadpool(app.state.voice.transcribe, data, yes_or_no)
+    except TooLong:
+        raise HTTPException(413, TOO_LONG)
     except (FFmpegError, NoAudio):
         raise HTTPException(422, "The recording could not be read as audio.")
     if not transcript:

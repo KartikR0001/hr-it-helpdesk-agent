@@ -65,6 +65,7 @@
 const $ = id => document.getElementById(id);
 let sessionId = "";
 let recorder = null;
+const MAX_RECORDING_SECONDS = 58;  // the server refuses more than 60
 let player = null;
 
 function add(text, className = "") {
@@ -206,7 +207,9 @@ $("mic").addEventListener("click", async () => {
   const chunks = [];
   recorder = new MediaRecorder(stream);
   recorder.ondataavailable = event => chunks.push(event.data);
+  const limit = setTimeout(() => recorder.stop(), MAX_RECORDING_SECONDS * 1000);
   recorder.onstop = () => {
+    clearTimeout(limit);
     stream.getTracks().forEach(track => track.stop());
     const form = new FormData();
     form.append("audio", new Blob(chunks, { type: recorder.mimeType }), "question");

@@ -5,6 +5,7 @@ import re
 import wave
 
 import av
+from av.error import InvalidDataError
 from faster_whisper import WhisperModel
 from huggingface_hub import hf_hub_download
 from piper_tts import PiperVoice
@@ -18,14 +19,34 @@ VOCABULARY = "Acme HR and IT helpdesk. Employee IDs: E102, E104. VPN, laptop, an
 YES_OR_NO = "Shall I create the ticket? Yes, please. No, thanks. Yes. No."
 
 
+MAX_SECONDS = 60
+
+
 class NoAudio(ValueError):
     pass
 
 
-def check_audio(audio: bytes) -> None:
+class TooLong(ValueError):
+    pass
+
+
+def check_length(audio: bytes) -> None:
+    """Stops at the limit, because an hour of speech can fit in 1.4 MB and take minutes to transcribe.
+    Counts the sound itself: what the file says about its length may be missing or wrong."""
     with av.open(io.BytesIO(audio), metadata_errors="ignore") as file:
         if not file.streams.audio:
             raise NoAudio  # an image, or a video without sound
+        seconds, frames = 0.0, file.decode(audio=0)
+        while True:
+            try:
+                frame = next(frames)
+            except StopIteration:
+                return
+            except InvalidDataError:  # faster-whisper skips damaged parts as well
+                continue
+            seconds += frame.samples / frame.sample_rate
+            if round(seconds, 3) > MAX_SECONDS:
+                raise TooLong
 
 
 def tidy_employee_ids(text: str) -> str:
@@ -55,7 +76,7 @@ class Voice:
         self.tts = PiperVoice.load(hf_hub_download("rhasspy/piper-voices", PIPER_VOICE), config)
 
     def transcribe(self, audio: bytes, yes_or_no: bool = False) -> str:
-        check_audio(audio)
+        check_length(audio)
         segments, _ = self.stt.transcribe(
             io.BytesIO(audio),
             language="en",

@@ -115,3 +115,22 @@ def test_a_file_over_the_size_limit_is_not_even_decoded(app, monkeypatch):
     monkeypatch.setattr(main, "MAX_AUDIO_BYTES", 1000)
     assert_stopped(413, app.speak(recording(1)))
     assert main.app.state.voice.stt.calls == 0
+
+
+@pytest.mark.parametrize("codec, container", [("pcm_s16le", "wav"), ("libopus", "ogg")])
+def test_a_long_recording_is_refused_before_it_is_transcribed(app, codec, container):
+    """The size does not tell: an hour of speech fits in 1.4 MB."""
+    file = recording(61, codec, container)
+    assert len(file) < main.MAX_AUDIO_BYTES
+    assert_stopped(413, app.speak(file))
+    assert main.app.state.voice.stt.calls == 0
+
+
+def test_the_page_stops_recording_within_the_limit():
+    import re
+
+    from app.config import ROOT
+    from app.voice import MAX_SECONDS
+
+    [limit] = re.findall(r"MAX_RECORDING_SECONDS = (\d+)", (ROOT / "app/static/index.html").read_text())
+    assert MAX_SECONDS - 5 <= int(limit) < MAX_SECONDS
