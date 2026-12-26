@@ -155,8 +155,8 @@ To reset the database, for example in a new year, run `docker compose down -v`, 
 ## Known limits
 
 - The login is for demos only. Anyone who can open the page can pick any employee, including HR.
-- Speech was tested with synthetic voices only, never with a real microphone.
-- The full app has not been run in Docker yet. GitHub Actions runs the tests, builds the images and starts only Postgres and the MCP server.
+- Speech was tested with synthetic voices only, never with a real microphone. The full app has not been run in Docker yet.
+- Hidden instructions in a policy file are now removed or blocked if they match a known pattern. A false rule in plain words is not, so whoever edits the policies can still change the answers.
 - The evidence check compares words and numbers, not meaning, so a wrong conclusion can get through.
 - The MCP server is trusted. Whoever takes it over can read what HR can read.
 
@@ -164,4 +164,10 @@ The full list is in [docs/LIMITS.md](docs/LIMITS.md).
 
 ## How I built this
 
-I take help from an AI assistant when I face problems. The thinking, the new features and the ideas are mine.
+I started with one question: **if someone tricks the AI, what can they steal?** I wanted the answer to be "nothing they couldn't already see", so the permissions live in the database, not in the prompt.
+
+I built it in phases, with an AI coding assistant, then had it audited like an attacker would. The permissions held, but the audit found 16 other issues. In one, hidden text in a policy file made the bot ask for a user's password. In another, a single long message froze the app for everyone.
+
+I worked through all 16, made the evaluation stricter, and published the results, including the wrong answers. What still isn't solved is under [Known limits](#known-limits).
+
+**What I learned:** a good prompt is not a security control. The rules that matter have to hold even when the model fails.
