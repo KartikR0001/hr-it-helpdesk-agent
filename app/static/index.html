@@ -15,6 +15,13 @@
   .msg { max-width: 85%; padding: .6rem .9rem; border-radius: .75rem; background: var(--soft); overflow-wrap: anywhere; white-space: pre-line; }
   .user { align-self: flex-end; border: 1px solid var(--line); background: none; }
   .meta { margin-top: .4rem; font-size: .85rem; color: var(--muted); }
+  #trace { border-top: 1px solid var(--line); padding: .6rem 0; font-size: .85rem; }
+  #trace summary { cursor: pointer; color: var(--muted); }
+  #trace div { max-height: 35dvh; overflow-y: auto; }
+  table { width: 100%; border-collapse: collapse; margin-top: .4rem; }
+  th, td { text-align: left; vertical-align: top; padding: .25rem .75rem .25rem 0; overflow-wrap: anywhere; }
+  th { color: var(--muted); font-weight: normal; }
+  tr > :last-child { text-align: right; padding-right: 0; white-space: nowrap; font-variant-numeric: tabular-nums; }
   .choice { display: flex; gap: .5rem; margin-top: .6rem; }
   form { display: flex; gap: .5rem; padding: 1rem 0; border-top: 1px solid var(--line); }
   input, select, button { font: inherit; padding: .6rem .9rem; border-radius: .5rem; border: 1px solid var(--line); }
@@ -38,6 +45,13 @@
 </header>
 <div id="log" role="log" aria-live="polite">
 </div>
+<details id="trace" hidden>
+  <summary id="total"></summary>
+  <div><table>
+    <thead><tr><th scope="col">Step</th><th scope="col">Result</th><th scope="col">Time</th></tr></thead>
+    <tbody id="steps"></tbody>
+  </table></div>
+</details>
 <form id="login" hidden>
   <select id="employee" aria-label="Employee"></select>
   <button type="submit">Log in</button>
@@ -70,6 +84,22 @@ function addMeta(box, text) {
   box.scrollIntoView({ block: "end" });
 }
 
+// The steps of the latest answer. Like all text on this page, they are set with textContent.
+function showTrace(steps) {
+  $("trace").hidden = !steps.length;
+  const total = steps.reduce((sum, step) => sum + step.ms, 0);
+  $("total").textContent = `How the latest answer was made: ${steps.length} steps, ${total.toLocaleString("en")} ms`;
+  $("steps").replaceChildren(...steps.map(step => {
+    const row = document.createElement("tr");
+    for (const text of [step.name, step.result, `${step.ms.toLocaleString("en")} ms`]) {
+      const cell = document.createElement("td");
+      cell.textContent = text;
+      row.append(cell);
+    }
+    return row;
+  }));
+}
+
 // The buttons send the same words as typing or speaking them. Any other reply means no.
 function addChoice(box) {
   const choice = document.createElement("div");
@@ -95,6 +125,7 @@ async function refresh() {
   sessionId = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join("");
   player?.pause();
   $("log").replaceChildren();
+  showTrace([]);
   $("who").textContent = user ? `${user.name} (${user.employee_id})` : "";
   $("logout").hidden = $("form").hidden = !user;
   const people = Object.entries(demo_employees);
@@ -108,6 +139,7 @@ async function refresh() {
 async function send(url, options, userBox) {
   document.querySelectorAll(".choice").forEach(choice => choice.remove());
   setBusy(true);
+  showTrace([]);
   const box = add("Thinking…");
   try {
     const response = await fetch(url, { method: "POST", ...options });
@@ -119,6 +151,7 @@ async function send(url, options, userBox) {
     box.textContent = reply.answer;
     if (reply.sources.length) addMeta(box, "Sources: " + reply.sources.map(s => `${s.label} ${s.title}`).join("; "));
     if (reply.ticket) addChoice(box);
+    showTrace(reply.trace);
     if (reply.audio_wav_base64) {
       player = new Audio(`data:audio/wav;base64,${reply.audio_wav_base64}`);
       player.play().catch(() => addMeta(box, "Your browser blocked audio playback."));

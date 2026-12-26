@@ -78,6 +78,8 @@ speech ─▶ STT ─▶ guard_input ─▶ retrieve ─▶ agent ─▶ guard_o
 | | A question that names an employee needs a database lookup; a policy citation is not enough |
 | | Answers that repeat the system prompt are blocked, and PII is removed again |
 
+**Trace.** Below the chat, the page lists each step of the latest answer with its result and time. The results are fixed phrases with labels and counts, never text from the user, the model or a tool, so system prompts, tokens and personal data cannot appear there.
+
 If any step fails, the user gets an error message, never an unchecked answer.
 
 **Tickets.** Before a ticket is written, the agent shows its category, priority and summary and asks yes or no. The answer can be typed, clicked or spoken, and anything that is not a clear yes means no. One yes creates one ticket, exactly as shown. `create_ticket` writes to a `tickets` table in Postgres. It stands in for a real ticket system.

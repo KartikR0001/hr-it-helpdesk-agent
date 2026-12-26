@@ -2,6 +2,7 @@
 
 import base64
 import logging
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
@@ -14,7 +15,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from app import auth
-from app.agent import Helpdesk, Reply
+from app.agent import Helpdesk, Reply, Step, milliseconds_since
 from app.auth import User
 from app.config import settings
 from app.voice import Voice, speakable
@@ -127,6 +128,7 @@ async def voice(
         raise HTTPException(413, "The recording is too long.")
     session_id = session_id or uuid4().hex
     yes_or_no = await app.state.helpdesk.is_waiting(session_id, user)
+    start = time.perf_counter()
     try:
         transcript = await run_in_threadpool(app.state.voice.transcribe, data, yes_or_no)
     except FFmpegError:
@@ -134,9 +136,14 @@ async def voice(
     if not transcript:
         raise HTTPException(422, "I didn't hear anything. Please try again.")
 
+    heard = Step(name="Speech to text", result="Transcribed", ms=milliseconds_since(start))
+
     # Same call as /api/chat, so speech passes through the same guardrails.
     reply = await app.state.helpdesk.ask(transcript, session_id, user)
+    start = time.perf_counter()
     speech = await run_in_threadpool(app.state.voice.speak, speakable(reply))
+    spoken = Step(name="Text to speech", result="Spoken", ms=milliseconds_since(start))
+    reply.trace = [heard, *reply.trace, spoken]
     return VoiceResponse(
         **reply.model_dump(),
         session_id=session_id,

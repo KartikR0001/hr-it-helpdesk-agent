@@ -17,6 +17,8 @@ import asyncio
 import json
 import logging
 import re
+import time
+from collections.abc import Awaitable, Callable
 from typing import Annotated, Any, Literal, TypedDict
 from weakref import WeakValueDictionary
 
@@ -178,6 +180,15 @@ class Source(BaseModel):
     title: str
 
 
+class Step(BaseModel):
+    """One line of the trace. The user sees it, so `result` is always one of our own phrases with
+    labels or counts filled in, and never text from the user, the LLM, a tool or an exception."""
+
+    name: str
+    result: str
+    ms: int
+
+
 class Reply(BaseModel):
     question: str  # as the agent saw it, after redaction
     answer: str
@@ -186,6 +197,7 @@ class Reply(BaseModel):
     tools: list[str] = []
     redacted: list[str] = []
     ticket: Ticket | None = None  # waiting for a yes or no
+    trace: list[Step] = []
 
 
 class State(TypedDict, total=False):
@@ -200,6 +212,11 @@ class State(TypedDict, total=False):
     outcome: Outcome
     answer: str
     sources: list[Source]
+    trace: list[Step]
+
+
+def milliseconds_since(start: float) -> int:
+    return round((time.perf_counter() - start) * 1000)
 
 
 def current_turn(messages: list[AnyMessage]) -> list[AnyMessage]:
@@ -318,14 +335,19 @@ class Helpdesk:
         self.tool_node = ToolNode(tools)
 
         graph = StateGraph(State, context_schema=User)
-        graph.add_node("guard_input", self.guard_input)
-        graph.add_node("retrieve", self.retrieve)
-        graph.add_node("agent", self.agent)
-        graph.add_node("confirm", self.confirm)
-        graph.add_node("tools", self.run_tools)
-        graph.add_node("remind", self.remind)
-        graph.add_node("correct", self.correct)
-        graph.add_node("guard_output", self.guard_output)
+        for node, name, action, describe in (
+            ("guard_input", "Check the question", self.guard_input,
+             lambda u: u.get("outcome") or "Passed"),
+            ("retrieve", "Search the policies", self.retrieve,
+             lambda u: f"Found {', '.join(e.label for e in u['excerpts']) or 'nothing'}"),
+            ("agent", "Language model", self.agent, self.describe_draft),
+            ("confirm", "Ask for approval", self.confirm, self.describe_confirm),
+            ("tools", "Run tools", self.run_tools, self.describe_tools),
+            ("remind", "Reject the draft", self.remind, lambda u: "No successful lookup"),
+            ("correct", "Reject the draft", self.correct, self.describe_numbers),
+            ("guard_output", "Check the answer", self.guard_output, lambda u: u["outcome"]),
+        ):  # fmt: skip
+            graph.add_node(node, self.traced(name, action, describe))
         graph.add_edge(START, "guard_input")
         graph.add_conditional_edges(
             "guard_input", lambda s: END if s.get("outcome") else "retrieve", ["retrieve", END]
@@ -341,10 +363,49 @@ class Helpdesk:
         graph.add_edge("remind", "agent")
         graph.add_edge("correct", "agent")
         graph.add_edge("guard_output", END)
-        serde = JsonPlusSerializer(allowed_msgpack_modules=[Excerpt, Source])
+        serde = JsonPlusSerializer(allowed_msgpack_modules=[Excerpt, Source, Step])
         self.graph = graph.compile(checkpointer=InMemorySaver(serde=serde))
         # One message at a time per conversation, so that a double click cannot approve twice.
         self.locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+
+    def traced(
+        self, name: str, node: Callable[[State], Awaitable[State]], describe: Callable[[State], str]
+    ) -> Callable[[State], Awaitable[State]]:
+        """Add a step to the trace when the node is done. `describe` turns its update into a phrase."""
+
+        async def run(state: State) -> State:
+            start = time.perf_counter()
+            update = await node(state)
+            step = Step(name=name, result=describe(update), ms=milliseconds_since(start))
+            return {**update, "trace": [*state.get("trace", []), step]}
+
+        return run
+
+    def describe_draft(self, update: State) -> str:
+        calls = update["messages"][-1].tool_calls
+        # The LLM can invent a tool name with any text in it.
+        known = self.tool_node.tools_by_name
+        names = [call["name"] if call["name"] in known else "an unknown tool" for call in calls]
+        return f"Called {', '.join(dict.fromkeys(names))}" if names else "Wrote a draft"
+
+    def describe_tools(self, update: State) -> str:
+        known = self.tool_node.tools_by_name
+        return "; ".join(
+            f"{m.name if m.name in known else 'an unknown tool'}: "
+            f"{'failed or refused' if m.status == 'error' else 'succeeded'}"
+            for m in update["messages"]
+        )
+
+    @staticmethod
+    def describe_confirm(update: State) -> str:
+        if update.get("outcome"):
+            return "Declined"
+        return "Approved" if update["approved"] else "Not offered: invalid, or a second ticket"
+
+    @staticmethod
+    def describe_numbers(update: State) -> str:
+        count = len(update["unsupported"])
+        return f"{count} number{'s' if count > 1 else ''} without a source"
 
     @classmethod
     async def create(cls) -> "Helpdesk":
@@ -368,11 +429,14 @@ class Helpdesk:
             return await self.answer(question, session_id, user)
 
     async def answer(self, question: str, session_id: str, user: User) -> Reply:
+        start = time.perf_counter()
         question, redacted = redact(normalise(question))
+        found = f"Removed {', '.join(redacted)}" if redacted else "Nothing found"
+        trace = [Step(name="Remove personal data", result=found, ms=milliseconds_since(start))]
         config = self.thread(session_id, user)
         waiting = await self.is_waiting(session_id, user)
         if not waiting and (not question or len(question) > MAX_QUESTION_CHARS):
-            return Reply(question=question[:200], answer=CANNED["invalid"], outcome="invalid")
+            return Reply(question=question[:200], answer=CANNED["invalid"], outcome="invalid", trace=trace)
 
         turn: State | Command = {
             "question": question,
@@ -381,17 +445,21 @@ class Helpdesk:
             "answer": "",
             "sources": [],
             "approved": None,
+            "trace": trace,
         }
         if waiting:
             # The reply to "shall I create it?" goes straight to the waiting node. It is only ever
             # read as yes or no, so it needs no classifier and never reaches the LLM.
-            turn, question = Command(resume=is_yes(question)), question[:200]
+            turn, question = Command(resume=is_yes(question), update={"trace": trace}), question[:200]
         try:
             state = await self.graph.ainvoke(turn, config, context=user)
         except Exception:
             # Fail closed: if any guardrail or tool breaks, the user gets no unchecked answer.
             log.exception("Could not answer: %s", question)
-            messages = (await self.graph.aget_state(config)).values.get("messages", [])
+            unfinished = (await self.graph.aget_state(config)).values
+            messages = unfinished.get("messages", [])
+            stopped = Step(name="Error", result="The answer was stopped", ms=0)
+            trace = [*unfinished.get("trace", trace), stopped]
             created = messages and created_ticket(messages)
             # Drop the unfinished turn, which could otherwise break the next question.
             await self.graph.checkpointer.adelete_thread(config["configurable"]["thread_id"])
@@ -402,9 +470,14 @@ class Helpdesk:
                     outcome="answered",
                     tools=["create_ticket"],
                     redacted=redacted,
+                    trace=trace,
                 )
             return Reply(
-                question=question, answer=CANNED["error"], outcome="error", redacted=redacted
+                question=question,
+                answer=CANNED["error"],
+                outcome="error",
+                redacted=redacted,
+                trace=trace,
             )
 
         if "__interrupt__" in state:
@@ -416,6 +489,10 @@ class Helpdesk:
                 outcome="needs_approval",
                 redacted=redacted,
                 ticket=ticket,
+                trace=[
+                    *state["trace"],
+                    Step(name="Ask for approval", result="Waiting for yes or no", ms=0),
+                ],
             )
 
         answered = state["outcome"] in ("answered", "no_answer", "refused_access")
@@ -433,6 +510,7 @@ class Helpdesk:
             sources=state["sources"],
             tools=calls,
             redacted=redacted,
+            trace=state["trace"],
         )
 
     async def guard_input(self, state: State) -> State:
