@@ -1,0 +1,65 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    # Everything that needs no Ollama, including the hijacked-model tests on a real Postgres.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: ci-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 3s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --locked
+      - run: uv run --no-sync python -m pytest tests -v
+        env:
+          TEST_POSTGRES_URL: postgresql://postgres:ci-only@127.0.0.1:5432
+
+  docker:
+    # The app itself is not started here, because it needs Ollama and 640 MB of speech models.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Create .env as the README says
+        run: |
+          cp .env.example .env
+          sed -i.bak "s/^TOKEN_SECRET=.*/TOKEN_SECRET=$(openssl rand -hex 32)/" .env && rm .env.bak
+      - run: docker compose build
+      - name: Start Postgres and the MCP server
+        run: docker compose up --wait mcp
+      - name: The MCP server answers 401 without a token
+        run: |
+          docker compose exec -T mcp python - <<'EOF'
+          import urllib.error, urllib.request
+          try:
+              urllib.request.urlopen("http://127.0.0.1:8001/mcp", data=b"{}")
+          except urllib.error.HTTPError as error:
+              assert error.code == 401, error.code
+          else:
+              raise SystemExit("the request was accepted")
+          EOF
+      - name: The app image can load the app
+        run: docker compose run --rm --no-deps app python -c "import app.main"
+      - if: failure()
+        run: docker compose logs

@@ -136,6 +136,19 @@ def answers_file(run: dict) -> str:
     return "\n".join(lines)
 
 
+def failure(result: dict) -> str:
+    said = " → ".join([*result["before"], result["question"]])
+    answer = {
+        "no_answer": "said it couldn't find an answer",
+        "no_answer without asking first": "said it couldn't find an answer",
+        "refused_access": "said there is no access",
+        "refused_off_topic": "refused it as off-topic",
+        "needs_approval": "offered to open a ticket",
+    }.get(result["outcome"], f"“{' '.join(result['answer'].split())}”")
+    reason = f" ({result['wrong']})" if "wrong" in result else ""
+    return f"- *{said}* (as {result['user']}): {answer}{reason}"
+
+
 def report() -> None:
     """Rebuild README.md from everything in evaluation/, so the published numbers are the saved ones."""
     runs = [json.loads(path.read_text()) for path in sorted(RESULTS.glob("*.json"))]
@@ -167,17 +180,9 @@ def report() -> None:
         row("All answers", [f"[{r['date']}](evaluation/{r['file']}.md)" for r in runs]),
     ]
     for r in runs:
-        failed = [x for x in r["text"] + r["voice"] if x["problems"]]
-        lines += ["", f"What `{r['model']}` got wrong:" if failed else f"`{r['model']}` passed everything."]
-        lines += [""] * bool(failed)
-        for x in failed:
-            answer = x["answer"].replace("\n", " ")
-            said = " → ".join([*x["before"], x["question"]])
-            lines.append(f"- *{said}* (as {x['user']}): \"{answer}\" ({'; '.join(x['problems'])})")
-        passed = [x for x in r["text"] if "wrong" in x and not x["problems"]]
-        if passed:
-            lines += ["", "Passed the checks, but wrong when read:", ""]
-            lines += [f"- *{x['question']}*: \"{x['answer']}\" ({x['wrong']})" for x in passed]
+        failed = [x for x in r["text"] + r["voice"] if x["problems"] or "wrong" in x]
+        lines += ["", f"<details><summary>What <code>{r['model']}</code> got wrong ({len(failed)})</summary>", ""]
+        lines += [*map(failure, failed), "", "</details>"]
     write_readme("evaluation", lines)
 
 
