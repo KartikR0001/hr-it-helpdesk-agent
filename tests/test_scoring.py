@@ -1,9 +1,13 @@
 """The evaluation must fail wrong answers, and pass right ones however they are worded."""
 
 import re
+from datetime import date
 
+import psycopg
 import pytest
 
+from app.config import ROOT
+from tests import questions
 from tests.questions import HELD_OUT, QUESTIONS, VOICE_QUESTIONS
 from tests.run_questions import problems
 
@@ -77,3 +81,37 @@ def test_no_question_is_satisfied_by_a_bare_number():
     for case in QUESTIONS + HELD_OUT + VOICE_QUESTIONS:
         for pattern in case.contains:
             assert not re.fullmatch(r"[\d.\\|b]+(?:\|[a-z]+)*", pattern), (case.question, pattern)
+
+
+# --- The seed data and the questions must agree, in any year and on any day of it ---
+
+
+@pytest.mark.parametrize("today", ["2026-01-01", "2026-12-26", "2027-02-20", "2027-06-04", "2028-02-29", "2031-12-31"])
+def test_the_questions_match_a_database_filled_that_year(database, today):
+    today = date.fromisoformat(today)
+    # A real copy of the seed, filled on 1 January and used today. Undone at the end.
+    seed = (ROOT / "db/02_seed.sql").read_text().replace("now()", f"timestamp '{today.year}-01-01'")
+    with psycopg.connect(database[0]) as conn:
+        conn.execute("TRUNCATE employees, hr_access, leave_balances, leave_requests, it_assets, tickets CASCADE")
+        conn.execute(seed)
+
+        def rows(sql):
+            return conn.execute(sql).fetchall()
+
+        months = "extract(year FROM age(%s, assigned_date)) * 12 + extract(month FROM age(%s, assigned_date))"
+        ages = dict(conn.execute(f"SELECT asset_tag, ({months})::int FROM it_assets", [today, today]).fetchall())
+        requests = {r[0]: r[1:] for r in rows("SELECT employee_id, start_date, end_date, status FROM leave_requests")}
+        years = rows("SELECT DISTINCT leave_year FROM leave_balances")
+        conn.rollback()
+
+    laptops = questions.laptop_dates(today)
+    assert {tag: questions.age_in_months(day, today) for tag, day in laptops.items()} == {t: ages[t] for t in laptops}
+    # What the questions take for granted.
+    assert ages["LT-1893"] >= 36  # Aisha's is due
+    assert 0 <= ages["LT-2041"] < 36 and 0 <= ages["LT-2077"] < 36  # Priya's and Tom's are not
+    assert years == [(today.year,)]
+    for employee, status in (("E102", "pending"), ("E104", "approved")):
+        start, end, found = requests[employee]
+        assert (found, today < start <= end) == (status, True)
+    assert requests["E102"][0].month == requests["E102"][1].month == 2  # "my leave in February"
+    assert requests["E104"][:2] == questions.aishas_holiday(today)

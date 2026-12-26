@@ -378,8 +378,9 @@ def test_withheld_tool_results_are_marked_as_failed():
 )
 def test_question_script_computes_the_laptop_age(today, months):
     from tests import run_questions
+    from tests.questions import laptop_dates
 
     assert run_questions.age_in_months(date(2023, 2, 10), date(*today)) == months
     case = next(c for c in run_questions.QUESTIONS if "Aisha" in c.question)
-    age = run_questions.age_in_months(date(2023, 2, 10), date.today())
+    age = run_questions.age_in_months(laptop_dates(date.today())["LT-1893"], date.today())
     assert case.contains[0] == f"{age} months"

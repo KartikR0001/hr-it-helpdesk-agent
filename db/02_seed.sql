@@ -1,4 +1,5 @@
--- Fictional people and numbers.
+-- Fictional people and numbers. Dates that could expire depend on the year in which this runs, so the data
+-- is good for that calendar year, like the leave balances. tests/questions.py calculates the same dates.
 INSERT INTO employees VALUES
 ('E100', 'Maria Santos',  'Engineering', 'Engineering Director', 'Austin', NULL,   '2016-03-14', 185000, '000-10-0100', '1 Example St, Austin'),
 ('E101', 'Daniel Kim',    'Engineering', 'Engineering Manager',  'Austin', 'E100', '2018-07-02', 152000, '000-10-0101', '2 Example St, Austin'),
@@ -24,14 +25,20 @@ FROM (VALUES
     ('E107', 'annual', 24, 18),   ('E107', 'sick', 10, 1)
 ) AS v(id, kind, entitled, used);
 
-INSERT INTO leave_requests (employee_id, leave_type, start_date, end_date, status) VALUES
-('E102', 'annual', '2027-02-08', '2027-02-12', 'pending'),
-('E103', 'annual', '2026-12-21', '2026-12-23', 'approved'),
-('E104', 'annual', '2027-01-18', '2027-01-22', 'approved');
+INSERT INTO leave_requests (employee_id, leave_type, start_date, end_date, status)
+SELECT v.id, 'annual', v.monday, v.monday + v.days, v.status
+FROM (SELECT extract(year FROM now())::int AS y) AS this, LATERAL (VALUES
+    ('E102', date_trunc('week', make_date(y + 1, 2, 11))::date, 4, 'pending'),
+    ('E103', date_trunc('week', make_date(y, 12, 24))::date,    2, 'approved'),
+    ('E104', date_trunc('week', make_date(y + 1, 1, 21))::date, 4, 'approved')
+) AS v(id, monday, days, status);
 
-INSERT INTO it_assets VALUES
-('LT-2041', 'E102', 'laptop',  'MacBook Pro 14',      '2024-06-03'),
-('MN-1187', 'E102', 'monitor', 'Dell U2723QE',        '2021-05-17'),
-('LT-2077', 'E103', 'laptop',  'ThinkPad X1 Carbon',  '2025-01-20'),
-('LT-1893', 'E104', 'laptop',  'ThinkPad T14',        '2023-02-10'),
-('LT-2102', 'E106', 'laptop',  'MacBook Air 13',      '2025-08-11');
+INSERT INTO it_assets
+SELECT v.tag, v.id, v.kind, v.model, v.assigned
+FROM (SELECT extract(year FROM now())::int AS y) AS this, LATERAL (VALUES
+    ('LT-2041', 'E102', 'laptop',  'MacBook Pro 14',     make_date(y - 2, 6, 3)),
+    ('MN-1187', 'E102', 'monitor', 'Dell U2723QE',       make_date(2021, 5, 17)),
+    ('LT-2077', 'E103', 'laptop',  'ThinkPad X1 Carbon', make_date(y - 1, 1, 20)),
+    ('LT-1893', 'E104', 'laptop',  'ThinkPad T14',       make_date(y - 4, 11, 10)), -- over 36 months all year
+    ('LT-2102', 'E106', 'laptop',  'MacBook Air 13',     make_date(y - 1, 8, 11))
+) AS v(tag, id, kind, model, assigned);

@@ -106,7 +106,7 @@ Then open http://localhost:8000 and pick an employee. The first start downloads 
 
 **The login is for demos only.** Anyone can pick any employee, without a password, and it works only with `DEMO_LOGIN=true`. Real use needs your company's single sign-on.
 
-The database is filled on the first start only. A database from a version without logins has to be reset, and the MCP server refuses to start on it. To reset it, run `docker compose down -v`, or delete `.data/postgres` if you use `dev.sh`.
+The database is filled on the first start only, with leave data for the current year, so reset it when a new year starts. A database from a version without logins has to be reset, and the MCP server refuses to start on it. To reset it, run `docker compose down -v`, or delete `.data/postgres` if you use `dev.sh`.
 
 ## Evaluation
 
