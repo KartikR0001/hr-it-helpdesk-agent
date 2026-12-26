@@ -14,9 +14,17 @@ from app.config import settings
 
 # Starts only where a name can start; otherwise "a.a.a..." takes quadratic time.
 EMAIL = re.compile(r"(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b")
+# A UPI payment address, such as priya@ybl: like an email address, but without a dot after the @.
+UPI = re.compile(r"(?<![\w.+-])[\w.+-]*\w@[a-z][a-z0-9]+(?![\w@-]|\.\w)", re.I)
+# Nine digits or more after the word "account", also in groups. Fewer could be a date.
+ACCOUNT = re.compile(
+    r"(?P<label>\b(?:account|a/c|acct)\b\.?(?: (?:number|no\b\.?))?(?: is| ?[:=-])? ?)"
+    r"(?P<value>\d(?:[ .-]?\d){8,}(?![\w-]))",
+    re.I,
+)
 CARD = re.compile(r"(?<![\w-])\d(?:[ -]?\d){12,18}(?![\w-])")
 # Twelve digits that are not part of a longer number written in groups of four.
-AADHAAR = re.compile(r"(?<![\w+-])(?<!\d{4} )[2-9]\d{3}[ -]?\d{4}[ -]?\d{4}(?![\w-])(?! \d{4}\b)")
+AADHAAR = re.compile(r"(?<![\w+-])(?<!\d{4}[ ./-])[2-9]\d{3}[ ./-]?\d{4}[ ./-]?\d{4}(?![\w-])(?![ ./]\d{4}\b)")
 PATTERNS = [
     ("SSN", re.compile(r"(?<![\w-])\d{3}[- ]\d{2}[- ]\d{4}(?![\w-])")),
     ("IBAN", re.compile(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?\b")),
@@ -24,11 +32,20 @@ PATTERNS = [
     ("PHONE", re.compile(r"(?<!\w)\+\d(?:[ ().-]{0,2}\d){7,14}(?!\w)")),
     # Indian mobiles: ten digits from 6 to 9 up, such as 9876543210 or 098765 43210.
     ("PHONE", re.compile(r"(?<![\w-])(?:(?:91|0)[ -]?)?[6-9]\d{4}[ -]?\d{5}(?![\w-])")),
+    # Indian landlines: 0, an area code of 2 to 4 digits and the number, 11 digits in all.
+    ("PHONE", re.compile(
+        r"(?<![\w-])\(?0(?:\d{2}\)?[ -]\d{4}[ -]?\d{4}|\d{3}\)?[ -]\d{3}[ -]?\d{4}|\d{4}\)?[ -]\d{6})(?![\w-])"
+    )),
     ("PAN", re.compile(r"\b[A-Z]{3}[ABCFGHJLPT][A-Z]\d{4}[A-Z]\b", re.I)),
     ("IFSC", re.compile(r"\b[A-Z]{4}0[A-Z0-9]{6}\b", re.I)),
+    # In groups, only in capitals: "staff 2026 a" and "room 0123456" are ordinary words.
+    ("PAN", re.compile(r"\b[A-Z]{3}[ABCFGHJLPT][A-Z][ -]?\d{4}[ -]?[A-Z]\b")),
+    ("IFSC", re.compile(r"\b[A-Z]{4}[ -]0\d{6}\b")),
 ]
 # Values that are only recognisable from the words before them.
 LABELLED = [
+    ("PAN", re.compile(r"(?P<label>\bpan(?: (?:number|no\.?|card))?(?: is|:|=)? ?)(?P<value>[A-Z]{5}[ -]?\d{4}[ -]?[A-Z]\b)", re.I)),
+    ("IFSC", re.compile(r"(?P<label>\bifsc(?: code)?(?: is|:|=)? ?)(?P<value>[A-Z]{4}[ -]?0[ -]?[A-Z0-9]{6}\b)", re.I)),
     (
         "ID NUMBER",
         re.compile(
@@ -174,6 +191,8 @@ def redact(text: str) -> tuple[str, list[str]]:
         return f"[REDACTED {kind}]"
 
     text = EMAIL.sub(lambda m: m[0] if m[0].lower() in settings.allowed_emails else mask("EMAIL"), text)
+    text = UPI.sub(lambda m: mask("UPI"), text)
+    text = ACCOUNT.sub(lambda m: m["label"] + mask("ID NUMBER"), text)
     text = CARD.sub(lambda m: mask("CARD") if _passes_luhn(m[0]) else m[0], text)
     text = AADHAAR.sub(lambda m: mask("AADHAAR") if _passes_verhoeff(m[0]) else m[0], text)
     for kind, pattern in PATTERNS:

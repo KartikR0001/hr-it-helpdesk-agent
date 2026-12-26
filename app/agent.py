@@ -613,7 +613,7 @@ class Helpdesk:
         """Throw away a draft with a number that has no source, and say which number it was."""
         draft = state["messages"][-1]
         wrong = unsupported_numbers(draft.text, state)
-        log.info("Rejected a draft with unsupported numbers: %s", wrong)
+        log.info("Rejected a draft with %d unsupported numbers", len(wrong))  # they may be personal data
         return {"unsupported": wrong, "messages": [RemoveMessage(draft.id)]}
 
     async def confirm(self, state: State) -> State:
