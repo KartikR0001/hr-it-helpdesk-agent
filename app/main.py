@@ -20,7 +20,7 @@ from app import auth
 from app.agent import MAX_QUESTION_CHARS, Helpdesk, Reply, Step, milliseconds_since
 from app.auth import User
 from app.config import settings
-from app.voice import Voice, speakable
+from app.voice import NoAudio, Voice, speakable
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 
@@ -142,7 +142,7 @@ async def voice(
     start = time.perf_counter()
     try:
         transcript = await run_in_threadpool(app.state.voice.transcribe, data, yes_or_no)
-    except FFmpegError:
+    except (FFmpegError, NoAudio):
         raise HTTPException(422, "The recording could not be read as audio.")
     if not transcript:
         raise HTTPException(422, "I didn't hear anything. Please try again.")

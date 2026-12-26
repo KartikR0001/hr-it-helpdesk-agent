@@ -4,6 +4,7 @@ import io
 import re
 import wave
 
+import av
 from faster_whisper import WhisperModel
 from huggingface_hub import hf_hub_download
 from piper_tts import PiperVoice
@@ -15,6 +16,16 @@ PIPER_VOICE = "en/en_US/ljspeech/medium/en_US-ljspeech-medium.onnx"
 VOCABULARY = "Acme HR and IT helpdesk. Employee IDs: E102, E104. VPN, laptop, annual leave, ticket."
 # For the reply to "shall I create the ticket?", where a lone "yes" is otherwise often misheard.
 YES_OR_NO = "Shall I create the ticket? Yes, please. No, thanks. Yes. No."
+
+
+class NoAudio(ValueError):
+    pass
+
+
+def check_audio(audio: bytes) -> None:
+    with av.open(io.BytesIO(audio), metadata_errors="ignore") as file:
+        if not file.streams.audio:
+            raise NoAudio  # an image, or a video without sound
 
 
 def tidy_employee_ids(text: str) -> str:
@@ -44,6 +55,7 @@ class Voice:
         self.tts = PiperVoice.load(hf_hub_download("rhasspy/piper-voices", PIPER_VOICE), config)
 
     def transcribe(self, audio: bytes, yes_or_no: bool = False) -> str:
+        check_audio(audio)
         segments, _ = self.stt.transcribe(
             io.BytesIO(audio),
             language="en",
