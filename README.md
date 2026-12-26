@@ -52,7 +52,7 @@ You need [Ollama](https://ollama.com) running, with the model pulled:
 ollama pull qwen3:8b
 ```
 
-With Docker (not tested yet). The second command makes the secret that signs logins:
+With Docker (the images build, but the full app has not been run this way yet). The second command makes the secret that signs logins:
 
 ```bash
 cp .env.example .env
@@ -156,7 +156,7 @@ To reset the database, for example in a new year, run `docker compose down -v`, 
 
 - The login is for demos only. Anyone who can open the page can pick any employee, including HR.
 - Speech was tested with synthetic voices only, never with a real microphone.
-- Docker and the GitHub Actions workflow have not been run yet.
+- The full app has not been run in Docker yet. GitHub Actions runs the tests, builds the images and starts only Postgres and the MCP server.
 - The evidence check compares words and numbers, not meaning, so a wrong conclusion can get through.
 - The MCP server is trusted. Whoever takes it over can read what HR can read.
 

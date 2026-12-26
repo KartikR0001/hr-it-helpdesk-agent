@@ -4,7 +4,7 @@ The full list. The five most important ones are also in the [README](../README.m
 
 ## Not tested yet
 
-- `docker compose` and the GitHub Actions workflow have not been run yet. Everything was tested with `scripts/dev.sh` on a Mac, with Postgres 16.
+- The full app has not been run with `docker compose`. GitHub Actions builds the images and starts Postgres and the MCP server, but not the app itself. The app and the evaluation were run only with `scripts/dev.sh` on a Mac, with Postgres 16. The automated tests also pass on Postgres 17.
 - Speech was tested with synthetic English voices only: no real speakers, accents or microphones.
 - Outgoing network traffic and known vulnerabilities in the dependencies were not checked.
 - No person has checked the evaluation questions, or the judgement of which answers were wrong or misleading.

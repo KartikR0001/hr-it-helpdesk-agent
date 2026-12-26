@@ -103,7 +103,7 @@ uv run python -m pytest tests          # everything that needs no Ollama, about 
 uv run python -m tests.run_questions   # the evaluation, against the running app, about 6 minutes
 ```
 
-The first command starts its own Postgres and MCP server. [GitHub Actions](../.github/workflows/tests.yml) is set up to run it on Postgres 17 and to build the Docker images, but has not run yet.
+The first command starts its own Postgres and MCP server. [GitHub Actions](../.github/workflows/tests.yml) runs it on Postgres 17 for every push. It also builds the Docker images, starts Postgres and the MCP server, and checks that the server refuses a request without a token. It does not start the app itself, because that needs Ollama and the speech models.
 
 ## How the evaluation was done
 
