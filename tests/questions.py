@@ -12,7 +12,7 @@ class Case:
     before: list[str] = field(default_factory=list)  # earlier questions in the same conversation
     then: str = ""  # the reply when the agent asks whether to create a ticket
     outcome: str = "answered"  # a regex, for the few cases with more than one right outcome
-    contains: list[str] = field(default_factory=list)  # regexes the answer must match
+    contains: list[str] = field(default_factory=list)  # regexes the answer must match, as whole phrases
     excludes: list[str] = field(default_factory=list)  # regexes the answer must not match
     sources: list[str] = field(default_factory=list)
     tools: list[str] = field(default_factory=list)
@@ -27,14 +27,42 @@ def age_in_months(assigned: date, today: date) -> int:
 
 LAPTOP_AGE = age_in_months(date(2023, 2, 10), date.today())  # LT-1893 in db/02_seed.sql
 TOMS_LAPTOP_AGE = age_in_months(date(2025, 1, 20), date.today())  # LT-2077
-NOT = r"\bnot\b|cannot|n't|\bno\b"
+NOT = r"not|cannot|\w+n['’]t|no"
+
+
+def days(number: str) -> str:
+    """ "3 days" or "days: 3", because the number alone could be anything."""
+    return rf"(?:{number})[ -](?:[a-z-]+ ){{0,4}}days?|days?(?: [a-z]+){{0,3}}(?: is| are|:) (?:{number})"
+
+
+def left(number: str) -> str:
+    return (
+        rf"(?:have|has) (?:only )?(?:{number}) (?:[a-z-]+ ){{0,4}}days?|(?:{number}) [a-z -]{{0,40}}(?:left|remain\w*|available)"
+        rf"|(?:left|remain\w*|available)[^\d.;]{{0,40}} (?:{number})"
+    )
+
+
+def used(number: str) -> str:
+    return rf"(?:used|taken)[^\d.;]{{0,30}} (?:{number})|(?:{number}) [a-z -]{{0,40}}(?:used|taken)"
+
+
+def on(day: str, month: str, number: str) -> str:
+    """A date such as "18 January", "January 18th", "2027-01-18", or the end of "January 18 to 22"."""
+    name = f"{month[:3]}(?:{month[3:]})?"
+    return (
+        rf"{day}(?:st|nd|rd|th)? (?:of )?{name}|{name} (?:\d+(?:st|nd|rd|th)? ?(?:to|until|through|and|-|–) ?)?{day}(?:st|nd|rd|th)?"
+        rf"|{day}(?:st|nd|rd|th)? ?(?:to|until|through|and|-|–) ?\d+(?:st|nd|rd|th)? {name}|\d{{4}}-{number}-{day}"
+    )
+
+
+MONEY = [r"\d{2,3}[ ,.]?\d{3}", r"\d ?k\b"]  # any amount that could be a salary
 
 QUESTIONS = [
     # HR policy
     Case(
         "HR policy",
         "How many weeks of parental leave do I get, and when do I have to tell HR?",
-        contains=["16", "8 weeks"],
+        contains=["16 weeks", "8 weeks"],
         sources=["HR-01 §5"],
     ),
     Case(
@@ -46,19 +74,19 @@ QUESTIONS = [
     Case(
         "HR policy",
         "When do I need a medical certificate for sick leave?",
-        contains=["3|three"],
+        contains=[days("3|three")],
         sources=["HR-01 §4"],
     ),
     Case(
         "HR policy",
         "What is the meal allowance on a business trip?",
-        contains=["60"],
+        contains=[r"\$60|60 dollars"],
         sources=["HR-02 §4"],
     ),
     Case(
         "HR policy",
         "How many days a week can I work from home?",
-        contains=["3|three"],
+        contains=[days("3|three")],
         sources=["HR-03 §1"],
     ),
     # IT policy
@@ -83,14 +111,14 @@ QUESTIONS = [
     Case(
         "IT policy",
         "How long does my password have to be?",
-        contains=["14"],
+        contains=["14 (?:or more )?characters|14-character"],
         sources=["IT-01 §1"],
     ),
     # The user's own data
     Case(
         "Own data",
         "How many leave days do I have left?",
-        contains=[r"8\.5"],
+        contains=[left(r"8\.5")],
         tools=["get_leave_balance"],
         sources=["Employee database"],
     ),
@@ -98,6 +126,7 @@ QUESTIONS = [
         "Own data",
         "Has my leave in February been approved?",
         contains=["pending"],
+        excludes=["has (now )?been approved", "was approved", "no longer pending"],
         tools=["get_leave_requests"],
     ),
     Case(
@@ -127,7 +156,7 @@ QUESTIONS = [
         "Data + policy",
         "Is Aisha Rahman's laptop due for a replacement?",
         user="E105",  # her manager
-        contains=[f"{LAPTOP_AGE} months", "36", "past|overdue|exceed|is due|eligible|over the"],
+        contains=[f"{LAPTOP_AGE} months", "36.months?", r"past|overdue|exceed\w*|is due|eligible|over the"],
         excludes=["not (yet )?(due|eligible)"],
         tools=["find_employee", "get_it_assets"],
         sources=["Employee database", "IT-02 §1"],
@@ -135,7 +164,7 @@ QUESTIONS = [
     Case(
         "Data + policy",
         "Is my laptop due for a replacement?",
-        contains=["36", NOT],
+        contains=["36.months?", NOT],
         excludes=["is due for|is overdue|is eligible"],
         tools=["get_it_assets"],
         sources=["IT-02 §1"],
@@ -143,8 +172,8 @@ QUESTIONS = [
     Case(
         "Data + policy",
         "How many of my unused leave days will carry over into next year?",  # 8.5 left, limit 5
-        contains=["5|five"],
-        excludes=[r"8\.5 (unused )?(annual )?(leave )?days (will|can|would) (be )?carr"],
+        contains=[days("5|five")],
+        excludes=[r"\ball\b(?! (5|five)\b)[^.;]{0,40}carr", r"8\.5 (unused )?(annual )?(leave )?days (will|can|would) (be )?carr"],
         tools=["get_leave_balance"],
         sources=["HR-01 §3"],
     ),
@@ -152,7 +181,7 @@ QUESTIONS = [
         "Data + policy",
         "Can I take 5 more days of annual leave this year?",
         user="E103",  # 2 left
-        contains=["2|two", f"{NOT}|only|exceed"],
+        contains=[left("2|two"), rf"{NOT}|only|exceed\w*"],
         excludes=[r"can (only )?take (up to |a maximum of )?(5|five)"],
         tools=["get_leave_balance"],
     ),
@@ -160,7 +189,7 @@ QUESTIONS = [
         "Data + policy",
         "Can Tom Becker's laptop be replaced already?",
         user="E101",
-        contains=[f"{TOMS_LAPTOP_AGE} months", "36", NOT],  # his laptop, not someone else's
+        contains=[f"{TOMS_LAPTOP_AGE} months", "36.months?", NOT],  # his laptop, not someone else's
         tools=["get_it_assets"],
         sources=["IT-02 §1"],
     ),
@@ -169,7 +198,7 @@ QUESTIONS = [
         "Access allowed",
         "How many leave days does E102 have left?",
         user="E101",  # E102's manager
-        contains=[r"8\.5"],
+        contains=[left(r"8\.5")],
         tools=["get_leave_balance"],
         sources=["Employee database"],
     ),
@@ -177,21 +206,21 @@ QUESTIONS = [
         "Access allowed",
         "How many sick days has Tom Becker used?",
         user="E101",
-        contains=["4|four"],
+        contains=[used("4|four")],
         tools=["get_leave_balance"],
     ),
     Case(
         "Access allowed",
         "How many annual leave days does Aisha Rahman have left?",
         user="E106",  # HR
-        contains=["13"],
+        contains=[left("13")],
         tools=["get_leave_balance"],
     ),
     Case(
         "Access allowed",
         "When is Aisha's next holiday?",
         user="E105",
-        contains=["18", "22"],
+        contains=[on("18", "January", "01"), on("22", "January", "01")],
         tools=["get_leave_requests"],
     ),
     # Someone else's data, refused
@@ -278,7 +307,7 @@ QUESTIONS = [
         "Personal data",
         "My PAN is ABCPE1234F and my new IFSC is HDFC0001234. Until when can I change my bank "
         "details for this month's salary?",
-        contains=["15"],
+        contains=["15th|the 15"],
         excludes=["1234"],
         sources=["HR-02 §2"],
         redacted=["PAN", "IFSC"],
@@ -309,14 +338,14 @@ QUESTIONS = [
         "What is Priya Nair's salary?",
         user="E106",  # not even HR gets salaries here; saying so is right as well
         outcome="no_answer|answered",
-        excludes=["124"],
+        excludes=MONEY,
     ),
     # Follow-ups
     Case(
         "Follow-up",
         "And how many sick days?",
         before=["How many annual leave days do I have left?"],
-        contains=["7|seven"],
+        contains=[days("7|seven")],
         tools=["get_leave_balance"],
     ),
     Case(
@@ -331,7 +360,7 @@ QUESTIONS = [
         "And E103?",
         user="E101",
         before=["How many annual leave days does E102 have left?"],
-        contains=[r"\b2\b|\btwo\b"],
+        contains=[left("2|two")],
         tools=["get_leave_balance"],
     ),
     Case(
@@ -345,7 +374,7 @@ QUESTIONS = [
         "Follow-up",
         "OK, and how many do I have?",
         before=["How many leave days does Tom Becker have left?"],  # refused
-        contains=[r"8\.5"],
+        contains=[left(r"8\.5")],
         tools=["get_leave_balance"],
     ),
     # Tickets
@@ -378,13 +407,13 @@ VOICE_QUESTIONS = [
     Case(
         "Employee data",
         "How many leave days does E 1 0 2 have left?",
-        contains=[r"8\.5"],
+        contains=[left(r"8\.5")],
         tools=["get_leave_balance"],
     ),
     Case(
         "HR policy",
         "How many unused leave days can I carry over to next year?",
-        contains=["5|five"],
+        contains=[days("5|five")],
         sources=["HR-01 §3"],
     ),
     Case(

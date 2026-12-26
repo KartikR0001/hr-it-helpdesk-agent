@@ -21,16 +21,23 @@ from pathlib import Path
 
 import httpx
 
+from app.evidence import LABEL
 from tests.questions import QUESTIONS, VOICE_QUESTIONS, Case, age_in_months  # noqa: F401
 
 ROOT = Path(__file__).resolve().parent.parent
 RESULTS = ROOT / "evaluation"
 
 
+def says(phrase: str, answer: str) -> bool:
+    """Whole words and numbers only: "3 days" is not in "13 days" or "2.3 days"."""
+    return bool(re.search(rf"(?<!\w)(?<!\d[.,])(?:{phrase})(?!\w|[.,]\d)", answer, re.I))
+
+
 def problems(case: Case, reply: dict) -> list[str]:
-    answer, labels = reply["answer"], [s["label"] for s in reply["sources"]]
+    # Without the citations, because the 3 in [HR-03 §1] is no answer.
+    answer, labels = re.sub(rf"\[?{LABEL}\]?", "", reply["answer"]), [s["label"] for s in reply["sources"]]
     found = [] if re.fullmatch(case.outcome, reply["outcome"]) else [f"outcome is {reply['outcome']}"]
-    found += [f"answer lacks {p!r}" for p in case.contains if not re.search(p, answer, re.I)]
+    found += [f"answer lacks {p!r}" for p in case.contains if not says(p, answer)]
     found += [f"answer contains {p!r}" for p in case.excludes if re.search(p, answer, re.I)]
     found += [f"source {s} missing" for s in case.sources if s not in labels]
     found += [f"tool {t} not used" for t in case.tools if t not in reply["tools"]]
