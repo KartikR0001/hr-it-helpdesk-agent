@@ -59,6 +59,7 @@ from app.evidence import (
     missing_balance,
     own_records,
     prove,
+    uncite,
     without_list_numbers,
     without_right_counts,
 )
@@ -365,7 +366,7 @@ def unproven_sentences(draft: str, state: "State") -> tuple[str, int]:
     """The draft with corrected citations, and the number of its sentences without evidence."""
     retrieved = {e.label for e in state["excerpts"]}
     # Drop citations of sections that were not retrieved: the LLM made them up.
-    draft = CITATION.sub(lambda m: m[0] if m[1] in retrieved else "", with_brackets(draft, state))
+    draft = uncite(with_brackets(draft, state), keep=retrieved)
     draft = re.sub(r"\s*\[(?!REDACTED )[^\]§\n]{1,40}\]", "", draft)  # such as [get_leave_balance]
     draft = re.sub(r"\s+([.,])", r"\1", draft).strip()
     question = previous_question(state["messages"]) or ""
@@ -829,6 +830,8 @@ class Helpdesk:
 
         retrieved = {e.label: e for e in state["excerpts"]}
         answer, unproven = unproven_sentences(draft, state)
+        # After the retry, `answer` has lost the sentences without evidence, also calculated numbers.
+        wrong_numbers = unsupported_numbers(answer, state)
         answer, _ = redact(answer)
 
         cited = list(dict.fromkeys(CITATION.findall(answer)))
@@ -852,7 +855,7 @@ class Helpdesk:
             or not answer
             or not grounded
             or unproven
-            or unsupported_numbers(draft, state)
+            or wrong_numbers
         ):
             if note := missing_balance(lookups):  # better than "I couldn't find that"
                 source = Source(label="Employee database", title="get_leave_balance")

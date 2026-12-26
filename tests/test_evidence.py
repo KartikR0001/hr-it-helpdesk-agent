@@ -8,6 +8,7 @@ import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import ToolException, tool
 
+from app.evidence import own_records
 from app.agent import CANNED, Helpdesk, Screening
 from app.auth import User
 from app.config import settings
@@ -386,6 +387,67 @@ def test_an_invented_ending_is_left_out_after_the_retry():
     draft = f"{GOOD} Later requests may be rejected."
     reply, _, _ = ask(draft, draft, questions=["What carries over?"])
     assert (reply.outcome, reply.answer) == ("answered", GOOD)
+
+
+def test_a_calculated_ending_is_left_out_after_the_retry():
+    draft = f"{GOOD} The other 3.5 days will expire."
+    reply, _, _ = ask(draft, draft, questions=["What carries over?"])
+    assert (reply.outcome, reply.answer) == ("answered", GOOD)
+
+
+def test_a_calculated_start_still_blocks_the_answer():
+    draft = f"The other 3.5 days will expire. {GOOD}"
+    assert ask(draft, draft, questions=["What carries over?"])[0].outcome == "no_answer"
+
+
+@pytest.mark.parametrize(
+    "draft, expected",
+    [
+        ("You have 8.5 days left, which is sufficient for a 9-day trip.", "no_answer"),
+        ("You have 8.5 days left, which is enough for 9 days.", "no_answer"),
+        ("You have 8.5 days left, which is below the 5-day limit.", "no_answer"),
+        ("You have 8.5 days left, which is more than 9 days.", "no_answer"),
+        ("You have 8.5 days left, which is enough for a 5-day trip.", "answered"),
+        ("You have 8.5 days left, which is not enough for a 9-day trip.", "answered"),
+        ("You have 8.5 days left, which is above the 5-day limit.", "answered"),
+        ("You have 8.5 days left, which is less than 2 weeks.", "answered"),  # other units are not compared
+    ],
+)
+def test_a_wrong_comparison_is_blocked(draft, expected):
+    question = HumanMessage("Do I have enough for a 9 day trip, a 5 day trip or 2 weeks?")
+    state = {"messages": [question, balance, AIMessage(draft)], "excerpts": [], "needs_lookup": True}
+    assert Helpdesk.check_answer(draft, state)[0] == expected
+
+
+@pytest.mark.parametrize(
+    "draft, expected",
+    [
+        ("According to [HR-01 §4], you have used 3 sick days.", "You have used 3 sick days."),
+        ("You have used 3 sick days, as per [HR-01 §4].", "You have used 3 sick days."),
+        ("According to [HR-09 §1], you have used 3 sick days.", "You have used 3 sick days."),  # made up
+    ],
+)
+def test_no_words_are_left_hanging_where_a_citation_was(draft, expected):
+    assert judge(draft, balance)[1] == expected
+
+
+def test_advice_to_ask_someone_is_no_claim():
+    draft = f"{GOOD} Please contact HR for more details."
+    assert judge(draft)[:2] == ("answered", draft)
+    assert judge(f"{GOOD} Contact HR to claim your free gym membership.")[0] == "no_answer"
+
+
+@pytest.mark.parametrize(
+    "question, expected",
+    [
+        ("Could I still take three weeks off in autumn?", {"leave_balance"}),
+        ("May I take another 2 days in May?", {"leave_balance"}),
+        ("Can I take my chair home?", set()),
+        ("Can an employee take a week off?", set()),
+    ],
+)
+def test_asking_to_take_days_off_needs_the_balance(question, expected):
+    assert own_records(question) == expected
 
 
 def test_nothing_is_left_of_an_answer_that_starts_with_an_invention():

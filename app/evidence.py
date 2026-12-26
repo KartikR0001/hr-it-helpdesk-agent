@@ -6,6 +6,7 @@ and figures in the wrong role, but not every wrong conclusion. See "Known limits
 
 import json
 import re
+from collections.abc import Collection
 from decimal import Decimal
 from typing import Any
 
@@ -35,6 +36,7 @@ OWN_RECORDS = [
         ({"leave_balance", "leave_requests"}, rf"\bmy (?:\w+ ){{0,3}}{_LEAVE}\b"),
         ({"leave_balance"}, rf"\b{_LEAVE}\b.{{0,40}}\b(?:do|have|did|can) I\b.{{0,20}}\b(?:have|got|left|used|taken|remaining)\b"),
         ({"leave_balance"}, rf"\bI(?:'ve| have)?\b.{{0,20}}\b(?:have|used|taken|got)\b.{{0,30}}\b{_LEAVE}\b"),
+        ({"leave_balance"}, r"\b(?:can|could|may) I\b.{0,20}\btake\b.{0,30}\b(?:days?|weeks?)\b"),
         ({"equipment"}, rf"\bmy (?:\w+ ){{0,3}}{_DEVICE}\b"),
         ({"equipment"}, rf"\b(?:which|what|how many) (?:\w+ ){{0,2}}{_DEVICE}\b.{{0,20}}\b(?:I|me)\b"),
         ({"equipment"}, rf"\b{_DEVICE}\b.{{0,20}}\b(?:assigned|issued|given) to me\b"),
@@ -95,7 +97,11 @@ NO_FACT = re.compile(
     r"I (?:can't|cannot|can not|don't|do not|couldn't|could not|am unable to|am not able to)\b(?! (?:believe|help but))"
     r"|(?:the |these |your )?(?:policy |policies |company )*(?:excerpts?|polic(?:y|ies)|sources?) (?:do|does)(?: not|n't) "
     r"(?:cover|mention|say|state|include|specify|address)\b"
-    r")(?:(?!\b(?:because|since|but|although|though|however|as)\b)[^.!?;:])*[.!]?",
+    r")(?:(?!\b(?:because|since|but|although|though|however|as)\b)[^.!?;:])*[.!]?"
+    # "Contact HR for details", but not "Contact HR to claim your free gym membership".
+    r"|(?:please )?(?:contact|ask|check with|speak to|talk to|consult) (?:HR|IT(?: security)?|your manager|"
+    r"the (?:HR|IT) (?:team|department|helpdesk))"
+    r"(?: (?:for|about) (?:more |further |the )?(?:details|information|help|guidance|it|this))?[.!]?",
     re.I,
 )
 CLOSING = re.compile(
@@ -108,7 +114,7 @@ STOP = set(
     "his her him she its not but can cannot may must will would should could does did done been being into onto than "
     "then also only just any all some each per about under according policy states stated says said yes please sure "
     "make need needs let know see get gets got when what which who whom how why where while since because however "
-    "therefore other more most less very own out off over yet still already currently reach contact take takes give "
+    "enough sufficient above below therefore other more most less very own out off over yet still already currently reach contact take takes give "
     "gives use uses using based within after before between during one two three four five six seven eight nine ten "
     "january february march april june july august september october november december"
     " monday tuesday wednesday thursday friday saturday sunday".split()
@@ -227,6 +233,34 @@ def _wrong_role(sentence: str, balances: list[dict[str, Any]]) -> bool:
     return False
 
 
+_M = r"(?P<m>\d+(?:\.\d+)?)[- ]?(?P<unit_m>day|week|month|year|hour)?"
+COMPARISON = re.compile(
+    rf"(?<![\d.$]){_N}[- ]?(?P<unit_n>day|week|month|year|hour)?[^\d.;]{{0,60}}?\b(?:is|are) (?P<no>not )?(?:still |also )?"
+    r"(?P<how>(?:below|less than|under|within|above|more than|over|sufficient for|enough for)) "
+    rf"(?:[a-z]+ ){{0,3}}{_M}",
+    re.I,
+)
+
+
+def _wrong_comparison(sentence: str) -> bool:
+    """True for "8.5 days, which is enough for a 9-day trip". Different units are not compared."""
+    for match in COMPARISON.finditer(sentence):
+        n, m, how = float(match["n"]), float(match["m"]), match["how"].lower()
+        if match["unit_n"] and match["unit_m"] and match["unit_n"].lower() != match["unit_m"].lower():
+            continue
+        if how in ("below", "less than", "under"):
+            right = n < m
+        elif how == "within":
+            right = n <= m
+        elif how in ("above", "more than", "over"):
+            right = n > m
+        else:
+            right = n >= m
+        if right == bool(match["no"]):
+            return True
+    return False
+
+
 # --- Checking a draft ---
 
 
@@ -252,8 +286,15 @@ def _cite(sentence: str, label: str) -> str:
     return f"{body.removesuffix(end) if end else body} [{label}]{end}{sentence[len(body):]}"
 
 
-def _uncite(sentence: str) -> str:
-    return re.sub(rf"\s*\[{LABEL}\]", "", sentence)
+def uncite(text: str, keep: Collection[str] = ()) -> str:
+    """Without the citations, except those to keep, and without words such as "according to" before them."""
+    label = "".join(rf"(?!{re.escape(k)}\])" for k in keep) + LABEL
+    source = r"(?:according to|under|per|as (?:per|stated in|described in))"
+    text = re.sub(
+        rf"\b(?=[A-Z])(?i:{source})(?:\s*\[{label}\])+(?!\s*\[),?\s+(\w)", lambda m: m[1].upper(), text
+    )
+    text = re.sub(rf",?\s*\b(?i:{source})(?:\s*\[{label}\])+(?!\s*\[)", "", text)
+    return re.sub(rf"\s*\[{label}\]", "", text)
 
 
 def prove(
@@ -282,7 +323,7 @@ def prove(
 
     def check(sentence: str) -> str | None:
         cited = [label for label in CITATION.findall(sentence) if label in texts]
-        plain = normalise(write_halves(_uncite(sentence)))
+        plain = normalise(write_halves(uncite(sentence)))
         if is_list:
             plain = LIST_NUMBER.sub("", plain)
         # "You have 2 laptops" is wrong for one laptop, even if a 2 occurs somewhere else.
@@ -301,7 +342,7 @@ def prove(
                 about_record = True
             elif match and not CONDITION.search(plain[: match.end()]):
                 return None
-        if _wrong_role(plain, balances):
+        if _wrong_role(plain, balances) or _wrong_comparison(plain):
             return None
         if no_balance and (RECORD_CLAIMS["get_leave_balance"].search(plain) or NOTHING_LEFT.search(plain)):
             return None
@@ -314,7 +355,7 @@ def prove(
         if len(copied.split()) >= 3 and copied in _tokens(question) and copied not in everything:
             return None
 
-        bare = _uncite(sentence)
+        bare = uncite(sentence)
         from_records = bool(lookups) and has_numbers(plain) and _overlap(words, records) >= 0.5
         if about_record and from_records:
             return bare  # a policy is no source for a person's record
