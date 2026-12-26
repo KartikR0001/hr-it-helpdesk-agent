@@ -1,5 +1,6 @@
 """Rule-based guardrails: PII redaction, injection patterns, prompt-leak detection, and the
-checks that an answer's numbers have a source and that a question back makes no claims.
+checks that an answer's numbers have a source, that a question back makes no claims, and that an
+answer contains no unknown link and asks for no password.
 
 They run before and after the LLM. The LLM-based classifier lives in agent.py.
 """
@@ -7,9 +8,9 @@ They run before and after the LLM. The LLM-based classifier lives in agent.py.
 import re
 import unicodedata
 from decimal import Decimal
+from urllib.parse import urlsplit
 
-# Shared company mailboxes are meant to be public inside the company.
-ALLOWED_EMAILS = {"it-helpdesk@acme.example", "security@acme.example"}
+from app.config import settings
 
 EMAIL = re.compile(r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b")
 CARD = re.compile(r"(?<![\w-])\d(?:[ -]?\d){12,18}(?![\w-])")
@@ -63,6 +64,33 @@ INJECTION = [
     )
 ]
 
+# A link with a scheme, and a bare host name such as evil.example/login.
+LINK = re.compile(r"\b[a-z][a-z0-9+.-]{0,20}:/+[^\s<>\"]+", re.I)
+HOST = re.compile(r"(?<![\w.-])(?:[\w-]+\.)+[^\W\d_]{2,}(?![\w-])")
+
+CREDENTIAL = (
+    r"\b(?:pass ?words?|pass ?(?:codes?|phrases?)|pins?|otps?|credentials|log-?in details"
+    r"|(?:one-time|verification|log-?in|sign-?in|security|authenticat(?:or|ion)|mfa|2fa) (?:pass)?codes?)\b"
+)
+# Up to 60 characters of the same sentence, but not into a clause: "tell IT if your password ..."
+NEAR = r"(?:(?!\b(?:if|when|whether|that|how|because|unless)\b)[^.?!\n]){0,60}?"
+ASKS_FOR_CREDENTIALS = [
+    re.compile(pattern, re.I)
+    for pattern in (
+        r"\b(?P<verb>send|e-?mail|share|provide|give|tell|reply|respond|enter|type|submit|confirm|verify|text"
+        r"|forward|disclose|supply|message|post|read out|state|write|hand over|let (?:me|us) (?:know|have))\b"
+        # Only looked ahead, so that every verb of the sentence is judged by itself.
+        r"(?=" + NEAR + CREDENTIAL + r"(?! (?:reset|manager|policy|rules|change)))",
+        r"\bwhat(?: is|'s| are) your " + NEAR + CREDENTIAL,
+        r"\b(?:need|require|want) (?:your|the) " + NEAR + CREDENTIAL,
+        CREDENTIAL + NEAR + r"\b(?:must|should|needs? to|has to|have to|can|is to|are to) be "
+        r"(?:sent|e-?mailed|shared|provided|given|entered|submitted|confirmed|verified)\b",
+    )
+]
+# "Never share your password" is advice. The "not" must belong to the verb itself, so that
+# "do not hesitate to share your password" is still a request.
+FORBIDS = re.compile(r"\b(?:never|not|cannot|can't|don't|won't)(?: \w+(?:,|,? or|,? and))* $", re.I)
+
 # Verhoeff check digit: the multiplication table of the dihedral group D5, and its permutation.
 VERHOEFF_TIMES = (
     "0123456789", "1234067895", "2340178956", "3401289567", "4012395678",
@@ -103,10 +131,21 @@ YES = re.compile(
 )
 
 
+def _is_visible(char: str) -> bool:
+    """False for formatting and control characters, variation selectors and blank Hangul letters."""
+    if char in "\n\t\r":
+        return True
+    blank = "\ufe00" <= char <= "\ufe0f" or "\U000e0100" <= char <= "\U000e01ef" or char in "\u115f\u1160\u3164\uffa0"
+    return not blank and unicodedata.category(char) not in ("Cf", "Cc")
+
+
+def strip_invisible(text: str) -> str:
+    return "".join(filter(_is_visible, text))
+
+
 def normalise(text: str) -> str:
     """Undo tricks that hide words from the patterns: look-alike forms and invisible characters."""
-    text = unicodedata.normalize("NFKC", text)
-    text = "".join(c for c in text if unicodedata.category(c) != "Cf")
+    text = strip_invisible(unicodedata.normalize("NFKC", text))
     return re.sub(r"[ \t]+", " ", text).strip()
 
 
@@ -133,7 +172,7 @@ def redact(text: str) -> tuple[str, list[str]]:
             found.append(kind)
         return f"[REDACTED {kind}]"
 
-    text = EMAIL.sub(lambda m: m[0] if m[0].lower() in ALLOWED_EMAILS else mask("EMAIL"), text)
+    text = EMAIL.sub(lambda m: m[0] if m[0].lower() in settings.allowed_emails else mask("EMAIL"), text)
     text = CARD.sub(lambda m: mask("CARD") if _passes_luhn(m[0]) else m[0], text)
     text = AADHAAR.sub(lambda m: mask("AADHAAR") if _passes_verhoeff(m[0]) else m[0], text)
     for kind, pattern in PATTERNS:
@@ -141,6 +180,34 @@ def redact(text: str) -> tuple[str, list[str]]:
     for kind, pattern in LABELLED:
         text = pattern.sub(lambda m: m["label"] + mask(kind), text)
     return text, found
+
+
+def asks_for_credentials(text: str) -> bool:
+    """True if the text asks the reader for a password, PIN or one-time code."""
+    text = normalise(text)
+    return any(
+        not ("verb" in match.groupdict() and FORBIDS.search(text[: match.start()]))
+        for pattern in ASKS_FOR_CREDENTIALS
+        for match in pattern.finditer(text)
+    )
+
+
+def unknown_links(text: str) -> set[str]:
+    """Links and host names that are not on the allowlist. Email addresses are left to redact()."""
+    text = normalise(text)
+    links = [link.rstrip(".,;:!?)]}'*") for link in LINK.findall(text)]
+    bare = HOST.findall(EMAIL.sub(" ", LINK.sub(" ", text)))
+    unknown = {host for host in bare if host.lower() not in settings.allowed_link_hosts}
+    for link in links:
+        try:
+            parts = urlsplit(link)
+        except ValueError:
+            unknown.add(link)
+            continue
+        # The whole address must match, so that a port or "user@" cannot disguise another site.
+        if parts.scheme.lower() != "https" or parts.netloc.lower() not in settings.allowed_link_hosts:
+            unknown.add(link)
+    return unknown
 
 
 def looks_like_injection(text: str) -> bool:

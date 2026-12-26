@@ -1,5 +1,6 @@
 """Policy documents in Chroma: one chunk per numbered section, each with a citable label."""
 
+import logging
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,6 +11,10 @@ from huggingface_hub import hf_hub_download
 from onnxruntime import InferenceSession
 from tokenizers import Tokenizer
 
+from app.guardrails import looks_like_injection, normalise, strip_invisible
+
+log = logging.getLogger("helpdesk")
+
 COLLECTION = "policies"
 EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 TOP_K = 5
@@ -17,6 +22,7 @@ TOP_K = 5
 MAX_DISTANCE = 0.8
 
 TITLE = re.compile(r"^# (?P<doc>[A-Z]{2}-\d{2}) (?P<title>.+)$", re.M)
+COMMENT = re.compile(r"<!--.*?-->", re.S)
 SECTION = re.compile(r"^## (?P<number>\d+)\. (?P<heading>.+)\n(?P<body>(?:(?!^## ).*\n?)*)", re.M)
 
 
@@ -29,22 +35,40 @@ class Excerpt:
     distance: float = 0.0
 
 
+def read_policy(path: Path) -> str:
+    """The text a person would see. Hidden text is how instructions for the LLM get into a policy."""
+    content = strip_invisible(path.read_text())
+    while COMMENT.search(content):  # removing one comment can complete another
+        log.warning("Removed an HTML comment from %s", path.name)
+        content = COMMENT.sub("", content)
+    if "<!--" in content:
+        raise ValueError(f"{path.name} contains an HTML comment that is never closed")
+    return content
+
+
 def load_sections(folder: Path) -> list[Excerpt]:
+    """Every section of every policy. The app does not start if one looks like a prompt injection."""
     sections = []
     for path in sorted(folder.glob("*.md")):
-        content = path.read_text()
+        content = read_policy(path)
         title = TITLE.search(content)
         if not title:
             raise ValueError(f"{path.name} must start with a title like '# HR-01 Leave Policy'")
         for section in SECTION.finditer(content):
-            sections.append(
-                Excerpt(
-                    label=f"{title['doc']} §{section['number']}",
-                    title=f"{title['title']}: {section['heading']}",
-                    file=path.name,
-                    text=section["body"].strip(),
-                )
+            excerpt = Excerpt(
+                label=f"{title['doc']} §{section['number']}",
+                title=f"{title['title']}: {section['heading']}",
+                file=path.name,
+                text=section["body"].strip(),
             )
+            shown = normalise(f"{excerpt.title}\n{excerpt.text}")
+            # Also as one line, because the patterns do not look across line breaks.
+            if looks_like_injection(shown) or looks_like_injection(" ".join(shown.split())):
+                raise ValueError(
+                    f"{path.name}, section {excerpt.label}: this text looks like instructions to the "
+                    "assistant. Remove or reword it, then start again."
+                )
+            sections.append(excerpt)
     if not sections:
         raise ValueError(f"No policy sections found in {folder}")
     return sections

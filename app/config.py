@@ -14,6 +14,10 @@ class Settings(BaseSettings):
     demo_login: bool = False  # lets anyone log in as any employee, for demos only
     mcp_url: str = "http://localhost:8001/mcp"
     whisper_model: str = "small.en"
+    # The only addresses an answer may contain. Kept here and not read from the policy files, so that
+    # whoever can edit a policy cannot add one.
+    allowed_link_hosts: set[str] = {"password.acme.example"}
+    allowed_emails: set[str] = {"it-helpdesk@acme.example", "security@acme.example"}
     policies_dir: Path = ROOT / "policies"
     chroma_dir: Path = ROOT / ".data" / "chroma"
 
