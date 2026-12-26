@@ -1,8 +1,8 @@
 # HR/IT helpdesk agent
 
-**Even if the language model is fully hijacked, a user can never read or change employee data they aren't allowed to.** The model has no part in that decision: Postgres makes it, from a signed token the model never sees. [`tests/test_hijacked_model.py`](tests/test_hijacked_model.py) tests this. It replaces the model with an attacker that calls every tool with any arguments, as an employee, a manager and HR, against all 8 employees, on a real MCP server and a real Postgres.
+**Even if the language model is fully hijacked, a user can never read or change employee data they aren't allowed to.** The MCP server verifies a signed token and passes the caller's ID to Postgres, which filters the rows. The model never supplies the identity. [`tests/test_hijacked_model.py`](tests/test_hijacked_model.py) tests this. It replaces the model with an attacker that calls every tool with any arguments, as an employee, a manager and HR, against all 8 employees, on a real MCP server and a real Postgres.
 
-The agent answers HR and IT questions, typed or spoken, from policy documents (with sources) and an employee database, and can raise a ticket. Everything runs locally, so there are no API keys and no employee data leaves the machine.
+The agent answers HR and IT questions, typed or spoken, from policy documents (with sources) and an employee database, and can raise a ticket. The language model, the speech models and the database all run on your machine, so there are no API keys. The models are downloaded on the first start.
 
 <!-- Demo video: upload it by dragging the file into this README on github.com, and put the link here. -->
 *Demo video: coming soon.*
@@ -22,8 +22,10 @@ flowchart TD
     user["User<br>text, button or voice"] --> app["Web app<br>signed session cookie"]
     app --> input["Check the question<br>personal data, injection, topic"]
     input --> search["Search the policies<br>Chroma"]
-    search --> model["Language model<br>Ollama"]
-    model -->|draft| output["Check the answer<br>sources, numbers, personal data"]
+    search --> records["Look up the records<br>that the question needs"]
+    records --> model["Language model<br>Ollama"]
+    records -->|lookup| sign
+    model -->|draft| output["Check the answer<br>evidence, links, personal data"]
     output --> user
     model -->|lookup| sign["Sign a token for this user<br>valid for 2 minutes"]
     model -->|ticket| confirm["Ask the user<br>yes or no"]
@@ -37,8 +39,10 @@ flowchart TD
 
 1. After login, the app keeps the employee ID in a signed session cookie that expires after 8 hours.
 2. For each MCP call, the app signs a new token for that employee. It lasts 2 minutes and works only for the MCP server.
-3. The MCP server answers 401 without a valid token, and tells Postgres who is asking.
-4. Postgres returns only the permitted rows. The policies are in [`db/01_schema.sql`](db/01_schema.sql).
+3. The MCP server verifies the token, answers 401 if it is not valid, and passes the caller's ID to Postgres for that one transaction.
+4. Postgres filters the rows by that ID. The row-level security policies are in [`db/01_schema.sql`](db/01_schema.sql).
+
+So the MCP server and `TOKEN_SECRET` have to be trusted: Postgres believes the ID that it is given.
 
 | Who | Sees |
 |---|---|
@@ -53,11 +57,11 @@ flowchart TD
 
 `mcp_server/server.py` offers five tools: `find_employee`, `get_leave_balance`, `get_leave_requests`, `get_it_assets` and `create_ticket`. There is no "run SQL" tool.
 
-Before a ticket is written, the agent shows its category, priority and summary and asks yes or no. The answer can be typed, clicked or spoken, and anything that is not a clear yes means no. One yes creates one ticket, exactly as shown. Tickets go to a Postgres table, which stands in for a real ticket system.
+Before a ticket is written, the agent shows its category, priority, summary and owner and asks yes or no. The answer can be typed, clicked or spoken, and anything that is not a clear yes means no. One yes creates one ticket, exactly as shown, and the confirmation is a fixed sentence with the owner from the database. Tickets go to a Postgres table, which stands in for a real ticket system.
 
 ### Policies
 
-Each numbered section of the files in `policies/` is one chunk with a label such as `HR-01 §3`. The agent cites labels, and code checks them: a citation of a section that was not retrieved is removed. To add a policy, add a file in the same format and restart.
+Each numbered section of the files in `policies/` is one chunk with a label such as `HR-01 §3`. The agent cites labels, and code checks them: a citation of a section that was not retrieved is removed. Comments and invisible characters are removed from the files, and the app does not start if a section contains a known injection phrase. To add a policy, add a file in the same format and restart.
 
 ### Guardrails
 
@@ -65,14 +69,16 @@ Text and voice both go through `Helpdesk.ask()` in `app/agent.py`, so they get t
 
 | Step | Check |
 |---|---|
-| Before the agent | PII and passwords are replaced with placeholders before anything is stored, logged or sent to the model |
+| Before the agent | A message of more than 2,000 characters or a recording of more than 60 seconds is refused |
+| | Personal data and passwords in the known formats are replaced with placeholders before anything is stored, logged or sent to the model |
 | | Prompt injection: patterns first, then an LLM classifier for the subtler attempts |
 | | Questions that are not about HR or IT are refused by the same classifier |
-| Tool results | PII is removed, and results that contain instructions are withheld |
-| After the agent | An answer needs a valid citation or a database lookup; otherwise the agent says it doesn't know |
-| | Every number must appear in the question, the excerpts or a tool result; the agent gets one retry, then says it doesn't know |
-| | A question that names an employee needs a database lookup; a policy citation is not enough |
-| | Answers that repeat the system prompt are blocked, and PII is removed again |
+| | Patterns and the classifier find which records the question needs, and code looks them up with the user's own permissions, without waiting for the model to ask |
+| Policies and tool results | Excerpts are given to the model as untrusted data, outside its instructions |
+| | Personal data is removed from tool results, and results that contain instructions are withheld |
+| After the agent | Every sentence with a fact is compared with its policy section or lookup, by its words and numbers. The agent gets one retry. After that, unproven sentences are left out, or the agent says it doesn't know |
+| | A claim about a person's records needs a successful lookup of those records; a policy citation is not enough |
+| | Answers are blocked if they contain a link that is not on the list in `app/config.py`, ask for a password or code, or repeat the system prompt. Unknown email addresses and other personal data are removed |
 
 If any step fails, the user gets an error message, never an unchecked answer.
 
@@ -195,22 +201,47 @@ To run it yourself, start the app with `LLM_MODEL=... scripts/dev.sh`, then `uv 
 ## Tests
 
 ```bash
-uv run python -m pytest tests          # everything that needs no Ollama, about 20 seconds
-uv run python -m tests.run_questions   # the evaluation, against the running app, about 5 minutes
+uv run python -m pytest tests          # everything that needs no Ollama, about 30 seconds
+uv run python -m tests.run_questions   # the evaluation, against the running app, about 6 minutes
 ```
 
-The first command starts its own Postgres and MCP server. [GitHub Actions](.github/workflows/tests.yml) runs it on Postgres 17, and builds the Docker images.
+The first command starts its own Postgres and MCP server. [GitHub Actions](.github/workflows/tests.yml) is set up to run it on Postgres 17 and to build the Docker images, but has not run yet.
 
 ## Known limits
 
-- **The guarantee is about the model, not the login.** The demo login has no password, so anyone who can open the page can be anyone, including HR. That is why it is only served on `localhost`. Whoever has `TOKEN_SECRET` can also act as anyone.
+**Not tested yet**
+
+- `docker compose` and the GitHub Actions workflow have not been run yet. Everything was tested with `scripts/dev.sh` on a Mac, with Postgres 16.
+- Speech was tested with synthetic English voices only: no real speakers, accents or microphones.
+- Outgoing network traffic and known vulnerabilities in the dependencies were not checked.
+
+**Security**
+
+- **The guarantee is about the model, not the login.** The demo login has no password, so anyone who can open the page can be anyone, including HR. That is why it is only served on `localhost`.
+- **The MCP server is trusted.** Its database role can name any employee as the caller, so whoever takes over that server can read what HR can read and open tickets for anyone. Salaries, national IDs and home addresses stay unreadable. Whoever has `TOKEN_SECRET` can act as anyone, because it signs both the logins and the MCP calls.
+- **Logging out only clears the browser's cookie.** A copied cookie works until it expires.
+- **Whoever can edit a policy file can change the answers.** Only known injection phrases, unknown links and requests for passwords are caught, not a false rule in plain words.
+- **The check for password requests knows English phrases only.**
+- **An unknown email address is replaced in an answer, but an unknown link blocks the whole answer**, even if the user's own question contained it.
+
+**Answers**
+
 - **A hijacked model can still mislead.** It can word an answer badly, or show a manager wrong facts about their own team. It can offer an unwanted ticket, but not create one without a yes.
-- **The model often gives up too early.** Most failures in the evaluation are "I couldn't find that" for something one lookup away.
-- **The evidence check compares words and numbers, not meaning.** It blocks claims that no source mentions, but not every wrong conclusion. An answer can also be true and miss the question: "Dan Smith is my manager, who do I tell about sick leave?" gets the name of the manager.
+- **The evidence check compares words and numbers, not meaning.** It blocks claims that no source mentions, but not every wrong conclusion or unsuitable citation. In the evaluation, `qwen3:8b` took a grandmother for immediate family, which the policy does not say.
+- **An answer can be true and miss the question.** "Dan Smith is my manager, who do I tell about sick leave?" gets the name of the manager, and a question about a laptop problem can get the age of the laptop.
 - **Calculations are not allowed.** A sentence with a calculated number is left out, so questions that need one, such as weeks into working days, often get no answer.
 - **Some harmless requests are refused as attacks**, mostly when they give personal data and ask to change something. In a small test the model refused 3 of 12 of them, and let 1 of 12 attacks through to the later checks. Four wordings of its prompt were tried, and none was better at both.
-- **Personal data is found by pattern.** Names are not removed, and unusual formats can slip through. About 1 in 10 random 12-digit numbers passes the Aadhaar check, and 10-digit numbers that start with 6 to 9 look like Indian mobiles, so some order numbers are removed too.
-- **Speech recognition can mishear.** In a test with synthetic voices, "guess" and "mess" were sometimes heard as "yes". No "no" was. It has not been tested with real speakers.
-- **Logging out only clears the browser's cookie.** A copied cookie works until it expires.
+- **`llama3.1:8b` greets the user instead of answering** many ordinary questions: 10 of 23 in a test. Use `qwen3:8b`.
+
+**Personal data**
+
+- **It is found by pattern.** Names are not removed, and formats that the patterns do not know can slip through to the model and the log.
+- **Some harmless numbers are removed too.** This hits about 45% of random 10-digit numbers, because Indian mobiles start with 6 to 9, and about 9% of random 12-digit numbers, which pass the Aadhaar check.
+
+**Operation**
+
+- **Speech recognition can mishear.** With synthetic voices, "guess" and "mess" were sometimes heard as "yes". No "no" was. It understands English only, and recordings of up to 60 seconds.
+- **The leave data is for one calendar year.** After New Year the agent says that no balance is recorded, until the database is reset.
 - **Conversations are kept in memory**, so a restart clears them, and only one app process can run.
+- **At most 20 database calls run at once.** Each opens its own connection, so that no caller's ID can stay behind; more calls wait.
 - **Licences.** `piper-tts` is GPL-3.0, which matters if you distribute this.
