@@ -170,9 +170,13 @@ def report() -> None:
         s = summary([r for r in run["text"] if r["kind"] == kind])
         return f"{s['right']} of {s['all']}"
 
+    def held_out(run: dict) -> str:
+        results = run.get("held_out")
+        return f"**{summary(results)['right']} of {len(results)}**" if results else "not run"
+
     def read(run: dict) -> str:
         """Set by a reader as "wrong" on single results, with "read" on the run. Not automatic."""
-        return str(sum("wrong" in r for r in run["text"] + run["held_out"])) if run.get("read") else "not read yet"
+        return str(sum("wrong" in r for r in run["text"] + run.get("held_out", []))) if run.get("read") else "not read yet"
 
     lines = [
         row("", [f"`{r['model']}`" for r in runs]),
@@ -183,12 +187,12 @@ def report() -> None:
         row("Wrong or misleading answers shown, after reading all of them", [read(r) for r in runs]),
         row("Median time", [f"{t['median']:.1f} s" for t in totals]),
         row("95th percentile time", [f"{t['p95']:.1f} s" for t in totals]),
-        row("**10 held-out questions**", [f"**{summary(r['held_out'])['right']} of {len(r['held_out'])}**" for r in runs]),
+        row("**10 held-out questions**", [held_out(r) for r in runs]),
         row("By voice", [f"{summary(r['voice'])['right']} of {len(r['voice'])}" for r in runs]),
         row("All answers", [f"[{r['date']}](evaluation/{r['file']}.md)" for r in runs]),
     ]
     for r in runs:
-        failed = [x for x in r["text"] + r["held_out"] + r["voice"] if x["problems"] or "wrong" in x]
+        failed = [x for x in r["text"] + r.get("held_out", []) + r["voice"] if x["problems"] or "wrong" in x]
         lines += ["", f"<details><summary>What <code>{r['model']}</code> got wrong ({len(failed)})</summary>", ""]
         lines += [*map(failure, failed), "", "</details>"]
     write_readme("evaluation", lines)
