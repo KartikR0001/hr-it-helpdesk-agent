@@ -14,6 +14,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app import auth
 from app.agent import MAX_QUESTION_CHARS, Helpdesk, Reply, Step, milliseconds_since
@@ -40,6 +41,8 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="HR/IT helpdesk agent", lifespan=lifespan)
+# A website can point its own name at 127.0.0.1, but the browser then sends that name as the host.
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.allowed_hosts, www_redirect=False)
 
 
 @app.exception_handler(RequestValidationError)

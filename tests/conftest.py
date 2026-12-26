@@ -17,6 +17,7 @@ import pytest
 from psycopg.conninfo import conninfo_to_dict
 
 os.environ["TOKEN_SECRET"] = secrets.token_hex(32)  # before app.config reads the environment
+os.environ["ALLOWED_HOSTS"] = '["localhost", "127.0.0.1", "testserver"]'  # the last is TestClient
 
 ROOT = Path(__file__).resolve().parent.parent
 

@@ -12,6 +12,7 @@ class Settings(BaseSettings):
     llm_thinking: bool = False
     token_secret: SecretStr = SecretStr("")  # signs sessions and MCP calls; checked at startup
     demo_login: bool = False  # lets anyone log in as any employee, for demos only
+    allowed_hosts: list[str] = ["localhost", "127.0.0.1"]  # names under which browsers may open the app
     mcp_url: str = "http://localhost:8001/mcp"
     whisper_model: str = "small.en"
     # The only addresses an answer may contain. Kept here and not read from the policy files, so that

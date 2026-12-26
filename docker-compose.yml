@@ -38,6 +38,7 @@ services:
       MCP_URL: http://mcp:8001/mcp
       TOKEN_SECRET: ${TOKEN_SECRET:?see .env.example}
       DEMO_LOGIN: ${DEMO_LOGIN:-false}
+      ALLOWED_HOSTS: ${ALLOWED_HOSTS:-["localhost","127.0.0.1"]}
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
       LLM_MODEL: ${LLM_MODEL:-qwen3:8b}
       LLM_THINKING: ${LLM_THINKING:-false}
