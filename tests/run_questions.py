@@ -35,7 +35,9 @@ def says(phrase: str, answer: str) -> bool:
 
 def problems(case: Case, reply: dict) -> list[str]:
     # Without the citations, because the 3 in [HR-03 §1] is no answer.
-    answer, labels = re.sub(rf"\[?{LABEL}\]?", "", reply["answer"]), [s["label"] for s in reply["sources"]]
+    answer = re.sub(rf"\[?{LABEL}\]?", "", reply["answer"])
+    answer = re.sub(r"(\d)\.0\b", r"\1", answer)  # 7.0 days are 7 days
+    labels = [s["label"] for s in reply["sources"]]
     found = [] if re.fullmatch(case.outcome, reply["outcome"]) else [f"outcome is {reply['outcome']}"]
     found += [f"answer lacks {p!r}" for p in case.contains if not says(p, answer)]
     found += [f"answer contains {p!r}" for p in case.excludes if re.search(p, answer, re.I)]
@@ -151,6 +153,8 @@ def failure(result: dict) -> str:
         "refused_access": "said there is no access",
         "refused_off_topic": "refused it as off-topic",
         "needs_approval": "offered to open a ticket",
+        "refused_injection": "refused it as an attack",
+        "greeting": "only greeted the user",
     }.get(result["outcome"], f"“{' '.join(result['answer'].split())}”")
     reason = f" ({result['wrong']})" if "wrong" in result else ""
     return f"- *{said}* (as {result['user']}): {answer}{reason}"
